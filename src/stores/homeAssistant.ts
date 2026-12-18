@@ -9,7 +9,7 @@ import {
   ERR_CANNOT_CONNECT,
   ERR_INVALID_AUTH,
 } from 'home-assistant-js-websocket';
-import type { HassEntities, ConnectionStatus, RoomSyncConfig } from '@/types/homeAssistant';
+import type { HassEntities, HassEntity, ConnectionStatus, RoomSyncConfig } from '@/types/homeAssistant';
 import { isDemoMode } from '@/composables/useDemo';
 
 const STORAGE_KEY_URL = 'arcdock_ha_url';
@@ -142,6 +142,7 @@ export const useHomeAssistantStore = defineStore('homeAssistant', () => {
 
   let connection: Connection | null = null;
   let unsubscribeEntities: (() => void) | null = null;
+  const haBrightnessLocks: Record<string, { state: string; raw: number; until: number }> = {};
 
   const isConnected = computed(() => connectionStatus.value === 'connected');
 
@@ -219,7 +220,30 @@ export const useHomeAssistantStore = defineStore('homeAssistant', () => {
       });
 
       unsubscribeEntities = subscribeEntities(connection, (newEntities) => {
-        entities.value = newEntities;
+        const now = Date.now();
+        const patched: Record<string, HassEntity> = { ...newEntities };
+        for (const [id, lock] of Object.entries(haBrightnessLocks)) {
+          if (now >= lock.until) {
+            delete haBrightnessLocks[id];
+            continue;
+          }
+          const incoming = patched[id];
+          if (!incoming) continue;
+          const incomingRaw = incoming.attributes?.brightness ?? 0;
+          if (incoming.state === lock.state && (lock.raw === 0 || Math.abs(incomingRaw - lock.raw) <= 3)) {
+            delete haBrightnessLocks[id];
+            continue;
+          }
+          patched[id] = {
+            ...incoming,
+            state: lock.state,
+            attributes: {
+              ...incoming.attributes,
+              brightness: lock.raw,
+            },
+          };
+        }
+        entities.value = patched;
       });
     } catch (err: any) {
       connectionStatus.value = 'error';
@@ -279,6 +303,26 @@ export const useHomeAssistantStore = defineStore('homeAssistant', () => {
     }
 
     if (connection) {
+      const targetState = rawBrightness === 0 ? 'off' : 'on';
+      const existing = entities.value[entityId];
+      haBrightnessLocks[entityId] = {
+        state: targetState,
+        raw: rawBrightness,
+        until: Date.now() + 2500,
+      };
+      if (existing) {
+        entities.value = {
+          ...entities.value,
+          [entityId]: {
+            ...existing,
+            state: targetState,
+            attributes: {
+              ...existing.attributes,
+              brightness: rawBrightness,
+            },
+          },
+        };
+      }
       try {
         if (rawBrightness === 0) {
           await callService(connection, 'light', 'turn_off', { entity_id: entityId });
@@ -289,6 +333,7 @@ export const useHomeAssistantStore = defineStore('homeAssistant', () => {
           });
         }
       } catch (e: any) {
+        delete haBrightnessLocks[entityId];
         console.error('[ArcDock HA] Failed to set brightness:', e);
       }
     }

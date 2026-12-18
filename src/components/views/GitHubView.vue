@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { useGitHubStore } from '@/stores/github';
+import { ref, computed } from 'vue';
+import { useGitHubStore, type DailyContribution } from '@/stores/github';
 import { useDemo } from '@/composables/useDemo';
 import {
   Github,
@@ -18,7 +18,11 @@ import {
   Users,
   MapPin,
   Calendar,
-  Flame
+  Flame,
+  Activity,
+  Tag,
+  MessageSquare,
+  TrendingUp,
 } from 'lucide-vue-next';
 
 const githubStore = useGitHubStore();
@@ -27,6 +31,37 @@ const { isDemo } = useDemo();
 const showConfig = ref(false);
 const localUser = ref(githubStore.username);
 const localToken = ref(githubStore.token);
+
+const selectedDayDate = ref<string | null>(null);
+const prFilter = ref<'all' | 'review' | 'authored'>('all');
+
+const selectedDay = computed<DailyContribution | null>(() => {
+  if (!selectedDayDate.value) return null;
+  return githubStore.recentContributions.find((d) => d.date === selectedDayDate.value) || null;
+});
+
+const selectedDayEvents = computed(() => {
+  if (!selectedDayDate.value) return [];
+  return githubStore.recentEvents.filter((e) => e.dateKey === selectedDayDate.value);
+});
+
+const filteredPrs = computed(() => {
+  if (prFilter.value === 'all') return githubStore.prList;
+  return githubStore.prList.filter((pr) => pr.role === prFilter.value);
+});
+
+const reviewPrCount = computed(() =>
+  githubStore.prList.filter((pr) => pr.role === 'review').length
+);
+const authoredPrCount = computed(() =>
+  githubStore.prList.filter((pr) => pr.role === 'authored').length
+);
+
+const weekDelta = computed(() => githubStore.thisWeekCommits - githubStore.prevWeekCommits);
+
+const toggleDaySelection = (day: DailyContribution) => {
+  selectedDayDate.value = selectedDayDate.value === day.date ? null : day.date;
+};
 
 const handleSaveConfig = () => {
   githubStore.saveCredentials(localUser.value, localToken.value);
@@ -228,37 +263,96 @@ const getIntensityClass = (count: number) => {
 
     <!-- 14-Day Exact Contribution Calendar Heatmap -->
     <div class="p-5 rounded-3xl bg-neutral-900 border border-white/10 space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-xs uppercase font-extrabold tracking-wider text-neutral-400 flex items-center gap-1.5">
           <Calendar class="w-3.5 h-3.5 text-emerald-400" />
           <span>14-Day Contribution Heatmap</span>
         </h3>
-        <span v-if="githubStore.userProfile?.totalContributionsYear" class="text-xs font-mono font-bold text-neutral-400">
-          <strong class="text-emerald-400">{{ githubStore.userProfile.totalContributionsYear }}</strong> contributions in past year
-        </span>
+        <div class="flex items-center gap-3 flex-wrap">
+          <span
+            class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold flex items-center gap-1 bg-white/5 border border-white/10"
+            :class="weekDelta >= 0 ? 'text-emerald-400' : 'text-neutral-300'"
+            title="Last 7 days compared to previous 7 days"
+          >
+            <TrendingUp class="w-3 h-3" />
+            <span>7d: {{ githubStore.thisWeekCommits }}</span>
+            <span class="text-neutral-500">({{ weekDelta >= 0 ? `+${weekDelta}` : weekDelta }})</span>
+          </span>
+          <span v-if="githubStore.userProfile?.totalContributionsYear" class="text-xs font-mono font-bold text-neutral-400">
+            <strong class="text-emerald-400">{{ githubStore.userProfile.totalContributionsYear }}</strong> / yr
+          </span>
+        </div>
       </div>
 
-      <!-- 14 Days Column Grid with Day labels and Counts -->
+      <!-- 14 Days Column Grid with Day labels, Counts, and Exact Date Numbers -->
       <div class="grid grid-cols-7 sm:grid-cols-14 gap-2 pt-1">
-        <div
+        <button
           v-for="(day, idx) in githubStore.recentContributions"
-          :key="idx"
-          class="flex flex-col items-center gap-1 group"
+          :key="day.date || idx"
+          type="button"
+          @click="toggleDaySelection(day)"
+          class="flex flex-col items-center gap-1 group cursor-pointer focus:outline-none"
         >
-          <div class="text-[10px] font-mono text-neutral-400 font-bold uppercase">
+          <div
+            class="text-[10px] font-mono font-bold uppercase"
+            :class="day.isToday ? 'text-emerald-400' : 'text-neutral-400'"
+          >
             {{ day.dayName }}
           </div>
           <div
             class="w-full h-10 rounded-xl transition-all group-hover:scale-105 flex items-center justify-center text-xs font-mono"
-            :class="getIntensityClass(day.count)"
-            :title="`${day.count} contributions on ${day.displayDate}`"
+            :class="[
+              getIntensityClass(day.count),
+              selectedDayDate === day.date ? 'ring-2 ring-white scale-105' : day.isToday ? 'ring-1 ring-emerald-400/70' : ''
+            ]"
+            :title="`${day.count} contributions on ${day.weekdayShort}, ${day.dayNumber} ${day.monthLabel}`"
           >
             {{ day.count > 0 ? day.count : '' }}
           </div>
-          <div class="text-[9px] font-mono text-neutral-500 truncate max-w-full">
-            {{ day.displayDate.split(' ')[1] }}
+          <div
+            class="text-[10px] font-mono truncate max-w-full"
+            :class="day.isToday ? 'text-emerald-300 font-bold' : 'text-neutral-400'"
+          >
+            {{ (idx === 0 || day.dayNumber === 1) ? `${day.dayNumber} ${day.monthLabel}` : day.dayNumber }}
+          </div>
+        </button>
+      </div>
+
+      <!-- Tap-to-inspect Selected Day Detail Bar -->
+      <div
+        v-if="selectedDay"
+        class="mt-2 p-3.5 rounded-2xl bg-black/40 border border-white/10 space-y-2"
+      >
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <div class="font-bold text-white flex items-center gap-2">
+            <span>{{ selectedDay.weekdayShort }}, {{ selectedDay.dayNumber }} {{ selectedDay.monthLabel }}</span>
+            <span
+              v-if="selectedDay.isToday"
+              class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+            >
+              Today
+            </span>
+          </div>
+          <div class="font-mono font-bold text-emerald-400">
+            {{ selectedDay.count }} {{ selectedDay.count === 1 ? 'contribution' : 'contributions' }}
           </div>
         </div>
+        <div v-if="selectedDayEvents.length > 0" class="space-y-1.5 pt-1">
+          <a
+            v-for="ev in selectedDayEvents.slice(0, 3)"
+            :key="ev.id"
+            :href="ev.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="flex items-center justify-between gap-2 text-[11px] text-neutral-300 hover:text-white bg-white/5 px-2.5 py-1.5 rounded-xl"
+          >
+            <span class="truncate">{{ ev.title }}</span>
+            <span class="font-mono text-[10px] text-neutral-500 shrink-0">{{ ev.subtitle }}</span>
+          </a>
+        </div>
+        <p v-else class="text-[11px] text-neutral-500">
+          {{ selectedDay.count > 0 ? 'Private or unlogged event details for this date.' : 'No recorded contributions on this day.' }}
+        </p>
       </div>
     </div>
 
@@ -321,31 +415,69 @@ const getIntensityClass = (count: number) => {
 
     <!-- Pull Requests List -->
     <div class="p-5 rounded-3xl bg-neutral-900 border border-white/10 space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-xs uppercase font-extrabold tracking-wider text-neutral-400 flex items-center gap-1.5">
           <GitPullRequest class="w-3.5 h-3.5 text-purple-400" />
           <span>Active Pull Requests</span>
         </h3>
-        <span class="text-xs font-mono font-bold text-neutral-400">
-          {{ githubStore.prList.length }} Open
-        </span>
+
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            @click="prFilter = 'all'"
+            class="px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer"
+            :class="prFilter === 'all' ? 'bg-purple-500 text-white' : 'bg-white/5 text-neutral-400 hover:text-white'"
+          >
+            All ({{ githubStore.prList.length }})
+          </button>
+          <button
+            type="button"
+            @click="prFilter = 'review'"
+            class="px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer"
+            :class="prFilter === 'review' ? 'bg-amber-500 text-black' : 'bg-white/5 text-neutral-400 hover:text-white'"
+          >
+            Needs Review ({{ reviewPrCount }})
+          </button>
+          <button
+            type="button"
+            @click="prFilter = 'authored'"
+            class="px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer"
+            :class="prFilter === 'authored' ? 'bg-purple-500 text-white' : 'bg-white/5 text-neutral-400 hover:text-white'"
+          >
+            My PRs ({{ authoredPrCount }})
+          </button>
+        </div>
       </div>
 
-      <div v-if="githubStore.prList.length === 0" class="py-6 text-center text-xs text-neutral-500">
-        No open pull requests found.
+      <div v-if="filteredPrs.length === 0" class="py-6 text-center text-xs text-neutral-500">
+        No open pull requests in this view.
       </div>
 
       <div v-else class="space-y-2">
         <div
-          v-for="pr in githubStore.prList"
+          v-for="pr in filteredPrs"
           :key="pr.id"
           class="p-3.5 rounded-2xl bg-white/5 border border-white/5 hover:border-purple-500/30 transition-all flex items-center justify-between gap-4"
         >
           <div class="space-y-1 min-w-0">
-            <div class="text-xs font-bold text-white truncate hover:text-purple-300">
-              {{ pr.title }}
+            <div class="flex items-center gap-2 flex-wrap">
+              <span
+                class="px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase shrink-0"
+                :class="pr.role === 'review' ? 'bg-amber-400/20 text-amber-300 border border-amber-400/30' : 'bg-purple-500/20 text-purple-300 border border-purple-400/30'"
+              >
+                {{ pr.role === 'review' ? 'Review' : 'Author' }}
+              </span>
+              <span
+                v-if="pr.isDraft"
+                class="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-neutral-700/60 text-neutral-300 shrink-0"
+              >
+                Draft
+              </span>
+              <span class="text-xs font-bold text-white truncate hover:text-purple-300">
+                {{ pr.title }}
+              </span>
             </div>
-            <div class="text-[11px] text-neutral-400 flex items-center gap-2">
+            <div class="text-[11px] text-neutral-400 flex items-center gap-2 flex-wrap">
               <span class="font-mono text-purple-300">{{ pr.repo }}</span>
               <span>•</span>
               <span>by @{{ pr.author }}</span>
@@ -364,6 +496,52 @@ const getIntensityClass = (count: number) => {
             <ExternalLink class="w-4 h-4" />
           </a>
         </div>
+      </div>
+    </div>
+
+    <!-- Recent Commits & Activity Timeline -->
+    <div v-if="githubStore.recentEvents.length > 0" class="p-5 rounded-3xl bg-neutral-900 border border-white/10 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs uppercase font-extrabold tracking-wider text-neutral-400 flex items-center gap-1.5">
+          <Activity class="w-3.5 h-3.5 text-emerald-400" />
+          <span>Recent Commits & Activity</span>
+        </h3>
+        <span class="text-[11px] font-mono text-neutral-500">
+          Latest {{ Math.min(githubStore.recentEvents.length, 6) }}
+        </span>
+      </div>
+
+      <div class="space-y-2">
+        <a
+          v-for="ev in githubStore.recentEvents.slice(0, 6)"
+          :key="ev.id"
+          :href="ev.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="p-3 rounded-2xl bg-white/5 border border-white/5 hover:border-emerald-500/30 transition-all flex items-center justify-between gap-3 group"
+        >
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-8 h-8 rounded-xl bg-white/5 flex items-center justify-center shrink-0">
+              <GitCommit v-if="ev.type === 'push'" class="w-4 h-4 text-emerald-400" />
+              <GitPullRequest v-else-if="ev.type === 'pr' || ev.type === 'review'" class="w-4 h-4 text-purple-400" />
+              <Tag v-else-if="ev.type === 'release'" class="w-4 h-4 text-amber-400" />
+              <MessageSquare v-else class="w-4 h-4 text-sky-400" />
+            </div>
+            <div class="min-w-0 space-y-0.5">
+              <div class="text-xs font-bold text-white truncate group-hover:text-emerald-300 transition-colors">
+                {{ ev.title }}
+              </div>
+              <div class="text-[11px] text-neutral-400 font-mono truncate">
+                {{ ev.subtitle }}
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0 text-[11px] font-mono text-neutral-500">
+            <span>{{ ev.timeAgo }}</span>
+            <ExternalLink class="w-3.5 h-3.5 text-neutral-500 group-hover:text-white transition-colors" />
+          </div>
+        </a>
       </div>
     </div>
   </div>

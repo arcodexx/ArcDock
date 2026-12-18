@@ -256,11 +256,26 @@ main[data-theme="japan"],
 }
 
 /* All Buttons and Interactive Controls */
-[data-theme="japan"] button:not(.bg-spotify-green) {
+[data-theme="japan"] button:not(.bg-spotify-green):not(.bg-blue-500):not(.bg-purple-500):not(.bg-amber-500) {
   background-color: rgba(255, 255, 255, 0.9) !important;
   border-color: rgba(255, 183, 197, 0.65) !important;
   color: #2D3142 !important;
   box-shadow: 0 1px 4px rgba(186, 150, 160, 0.15) !important;
+}
+
+[data-theme="japan"] button.bg-blue-500,
+[data-theme="japan"] button.bg-purple-500,
+[data-theme="japan"] button.bg-amber-500 {
+  background-color: #E84855 !important;
+  border-color: #E84855 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 2px 8px rgba(232, 72, 85, 0.25) !important;
+}
+
+[data-theme="japan"] button.bg-blue-500 span,
+[data-theme="japan"] button.bg-purple-500 span,
+[data-theme="japan"] button.bg-amber-500 span {
+  color: #FFFFFF !important;
 }
 
 [data-theme="japan"] button:not(.bg-spotify-green):hover,

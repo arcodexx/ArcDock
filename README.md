@@ -47,7 +47,7 @@ Old smartphones and tablets often end up forgotten in drawers despite having gre
 * **Spotify Remote:** Controls playback on any device (computer, speakers, TV, car) with album art, queue, search, playlists, and lyrics.
 * **Smart Desk IoT:** Controls AC temperature/modes and desk lights via Home Assistant running on the device.
 * **Control Center Drawer:** Swipe down from the top to open any widget full-screen or pin your favorites.
-* **Calendar & Meetings:** Shows upcoming events from your calendar (.ics) with a countdown and 1-tap Google Meet/Zoom links.
+* **Calendar & Meetings:** Shows upcoming events from your calendar (.ics) with meeting countdowns, tap-to-view event descriptions, and configurable screen-wide reminders with chime.
 * **GitHub Tracker:** Shows today's commit count, contribution streak, open PRs, and recent activity.
 * **Parcel Tracking:** Track shipments across Indian couriers (Delhivery, Blue Dart, DTDC, Speed Post, Ekart).
 * **Weather:** Current temperature, conditions, hourly forecast, and location search.

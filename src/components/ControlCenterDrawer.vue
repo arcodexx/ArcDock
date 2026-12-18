@@ -88,7 +88,7 @@ const getCourierName = (id: string) => {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-[90] flex flex-col justify-start select-none">
+  <div class="fixed inset-0 z-[120] flex flex-col justify-start select-none">
     <!-- Backdrop overlay -->
     <div
       @click="emit('close')"

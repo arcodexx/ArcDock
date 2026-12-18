@@ -47,6 +47,9 @@ export const useSpotifyStore = defineStore('spotify', () => {
   let lastArtworkUrl: string = '';
   let optimisticLockUntil: number = 0;
   let lastCheckedTrackId: string = '';
+  let volumeDebounceTimer: number | null = null;
+  let pendingRollbackVolume: number | null = null;
+  const lastNonZeroVolume = ref<number>(50);
 
   const isAuthenticated = computed(() => !!tokens.value?.accessToken);
   const isPlaying = computed(() => !!playback.value?.is_playing);
@@ -176,11 +179,12 @@ export const useSpotifyStore = defineStore('spotify', () => {
           // Track changed (e.g. skip landed) — accept full server state
           playback.value = state;
         } else {
-          // Same track: preserve optimistic playback, shuffle, repeat, and seek states
+          // Same track: preserve optimistic playback, shuffle, repeat, seek, and volume states
           const optPlaying = playback.value.is_playing;
           const optShuffle = playback.value.shuffle_state;
           const optRepeat = playback.value.repeat_state;
           const optProgress = playback.value.progress_ms;
+          const optVolume = playback.value.device?.volume_percent;
 
           playback.value = state;
           if (playback.value) {
@@ -189,6 +193,9 @@ export const useSpotifyStore = defineStore('spotify', () => {
             playback.value.repeat_state = optRepeat;
             if (Math.abs(optProgress - state.progress_ms) < 5000) {
               playback.value.progress_ms = optProgress;
+            }
+            if (playback.value.device && typeof optVolume === 'number') {
+              playback.value.device.volume_percent = optVolume;
             }
           }
         }
@@ -294,6 +301,10 @@ export const useSpotifyStore = defineStore('spotify', () => {
       window.clearInterval(progressTickInterval);
       progressTickInterval = null;
     }
+    if (volumeDebounceTimer) {
+      window.clearTimeout(volumeDebounceTimer);
+      volumeDebounceTimer = null;
+    }
   };
 
   // Playback Control Actions with 3-second Optimistic Lock
@@ -384,6 +395,90 @@ export const useSpotifyStore = defineStore('spotify', () => {
     } catch (err: any) {
       playback.value.repeat_state = states[currentIndex];
       error.value = err.message;
+    }
+  };
+
+  const supportsVolume = computed(() => {
+    const dev = playback.value?.device;
+    if (!dev) return false;
+    if (dev.supports_volume === false || dev.is_restricted) return false;
+    return typeof dev.volume_percent === 'number';
+  });
+
+  const currentVolume = computed<number | null>(() => {
+    const vol = playback.value?.device?.volume_percent;
+    return typeof vol === 'number' ? vol : null;
+  });
+
+  const sendVolumeToSpotify = async (targetVol: number, rollbackVol: number | null) => {
+    try {
+      await api.setVolume(targetVol);
+      const activeInList = devices.value.find((d) => d.is_active || d.id === playback.value?.device?.id);
+      if (activeInList) {
+        activeInList.volume_percent = targetVol;
+      }
+    } catch (err: any) {
+      if (playback.value?.device && typeof rollbackVol === 'number') {
+        playback.value.device.volume_percent = rollbackVol;
+      }
+      error.value = err?.message || 'Volume control unavailable on this device.';
+    }
+  };
+
+  const setVolume = async (
+    volumePercent: number,
+    options?: { debounceMs?: number }
+  ) => {
+    if (!playback.value?.device || !supportsVolume.value) return;
+    const target = Math.max(0, Math.min(100, Math.round(volumePercent)));
+    const prev = playback.value.device.volume_percent;
+    if (pendingRollbackVolume === null && typeof prev === 'number') {
+      pendingRollbackVolume = prev;
+    }
+    if (target > 0) {
+      lastNonZeroVolume.value = target;
+    }
+    playback.value.device.volume_percent = target;
+    optimisticLockUntil = Date.now() + 3000;
+
+    if (volumeDebounceTimer) {
+      window.clearTimeout(volumeDebounceTimer);
+      volumeDebounceTimer = null;
+    }
+
+    const debounceMs = options?.debounceMs ?? 0;
+    if (debounceMs > 0) {
+      volumeDebounceTimer = window.setTimeout(() => {
+        volumeDebounceTimer = null;
+        const rollback = pendingRollbackVolume;
+        pendingRollbackVolume = null;
+        sendVolumeToSpotify(target, rollback);
+      }, debounceMs);
+    } else {
+      const rollback = pendingRollbackVolume;
+      pendingRollbackVolume = null;
+      await sendVolumeToSpotify(target, rollback);
+    }
+  };
+
+  const stepVolume = (delta: number) => {
+    const cur = currentVolume.value;
+    if (cur === null) return;
+    if (cur > 0) {
+      lastNonZeroVolume.value = cur;
+    }
+    // Coalesce rapid +/- button taps into a single trailing Spotify PUT request
+    setVolume(cur + delta, { debounceMs: 250 });
+  };
+
+  const toggleMute = () => {
+    const cur = currentVolume.value;
+    if (cur === null) return;
+    if (cur > 0) {
+      lastNonZeroVolume.value = cur;
+      setVolume(0, { debounceMs: 0 });
+    } else {
+      setVolume(lastNonZeroVolume.value > 0 ? lastNonZeroVolume.value : 50, { debounceMs: 0 });
     }
   };
 
@@ -617,6 +712,8 @@ export const useSpotifyStore = defineStore('spotify', () => {
     isCurrentTrackLiked,
     currentTrack,
     activeDevice,
+    supportsVolume,
+    currentVolume,
     redirectUri,
     saveClientId,
     login,
@@ -634,6 +731,9 @@ export const useSpotifyStore = defineStore('spotify', () => {
     seek,
     toggleShuffle,
     cycleRepeat,
+    setVolume,
+    stepVolume,
+    toggleMute,
     fetchDevices,
     transferPlayback,
     fetchPlaylists,

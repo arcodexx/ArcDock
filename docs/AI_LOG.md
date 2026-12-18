@@ -4,6 +4,60 @@ This log tracks all architectural discussions, technical decisions, completed st
 
 ---
 
+## Log Entry: 2026-12-10 (Entry 56)
+**Author:** Antigravity AI Assistant & Utkarsh  
+**Phase:** GitHub Widget Utility Refinements & Screen-Wide Calendar Meeting Alerts
+
+### 1. User Directives & Issues Resolved
+1. **GitHub Heatmap Missing Dates:** Non-US locales format `month + day` as `"10 Dec"`, causing `displayDate.split(' ')[1]` to render the month name (`Dec`) instead of the date number (`10`), with UTC date parsing also risking off-by-one shifts.
+2. **GitHub Widget Utility:** Add actionable developer context (tap-to-inspect heatmap days, weekly commit delta, recent commits/activity timeline, and PR role filtering).
+3. **Calendar Screen-Wide Meeting Alerts & Chime:** Add a configurable screen-wide meeting notification overlay + Web Audio chime (default `5 min` before, configurable lead times, On/Off toggle) configurable in Calendar Settings, capable of rendering over the OLED screensaver while suppressed in Car Mode.
+
+### 2. Solutions Implemented
+1. **GitHub Store & View Upgrades (`src/stores/github.ts`, `src/components/views/GitHubView.vue`, `src/demo/mockData.ts`):**
+   - Replaced locale word-order string splitting with explicit local calendar fields (`dayNumber`, `monthLabel`, `weekdayShort`, `isToday`) parsed safely via `buildContributionDay` across both GraphQL and REST paths.
+   - Added `recentEvents` feed (`/users/:user/events` for commits, PRs, reviews, issues, releases), `thisWeekCommits` / `prevWeekCommits` delta badge, tap-to-inspect day breakdown inside the heatmap card, and PR filter tabs (`All` / `Needs Review` / `My PRs`) with `Review` / `Author` / `Draft` badges.
+2. **Calendar Alerts, Chimes & Screensaver-Overlapping Overlay (`src/stores/calendar.ts`, `src/components/views/CalendarView.vue`, `src/components/CalendarAlertOverlay.vue`, `src/App.vue`):**
+   - Added persistent `alertSettings` (`arcdock_calendar_alert_settings`) in `useCalendarStore` with Web Audio `unlockAudio` + `playChime` (`Soft Chime` & `Double Bell`), exact `setTimeout` alert scheduling alongside `refreshEventStatuses`, deduplicated triggers, `Snooze 5 min`, and `testAlert()`.
+   - Added Meeting Reminders configuration panel & `Test Alert Popup & Chime` button inside `CalendarView.vue` Settings (accessible in both Live & Demo modes), removed the redundant Sample Events toggle from live Calendar Settings (reserved strictly for Demo Mode), and added `ATTENDEE` `PARTSTAT` RSVP parsing (`extractEmailFromIcalUrl` pre-filled dynamically as editable default per user's `.ics` link) so declined (`No`) meetings stay visible with strikethrough styling while suppressing alerts, chimes, and Meeting Radar.
+   - Removed the per-card Google Meet join badge, added RFC 5545 text unescaping + `DOMParser` HTML allowlist sanitization (`formatIcsDescription`) so bold/list markup renders safely inside a tap-to-view Event Details modal, and fixed Japan-theme `[class*="-800"]` / active-button styling rules in `CalendarView.vue` and `src/style.css`.
+   - Built `CalendarAlertOverlay.vue` teleported at `z-[100000]` (above `OledScreensaver` `z-[99999]`) and wired `App.vue` to restore/re-dim OLED brightness on screensaver alerts, unlock audio on first pointer interaction, and suppress popups/chimes whenever `mode === 'car'`.
+
+### 3. Verification
+- `npm run build` (`vue-tsc && vite build`) and `npm run build:demo` passed with zero TypeScript or bundle errors.
+
+---
+
+## Log Entry: 2026-12-10 (Entry 55)
+**Author:** Antigravity AI Assistant & Utkarsh  
+**Phase:** Mobile Search Ergonomics, Overlay Z-Index Hierarchy, Spotify Volume Control & Zero-Lag HA Brightness
+
+### 1. User Directives & Issues Resolved
+1. **Virtual Keyboard Enter Submit in Spotify & Weather Search:** On Android virtual keyboards, pressing Enter dismissed the keyboard without triggering search, forcing a second tap on the search button.
+2. **Control Center Drawer Layering Behind Open Widgets:** Re-opening the Desk Control Center drawer while a fullscreen widget (`FullScreenView`) was active rendered the drawer behind the widget.
+3. **Spotify Playback Device Volume Control:** Add a compact Volume button + floating controls (`−` / `+`, Mute, presets, and slider) in `MediaBar` without causing request spam or UI lag during dragging.
+4. **Home Assistant Brightness Drag Lag:** Eliminate lag and slider snap-back caused by firing WebSocket `light.turn_on` service calls on every `pointermove` pixel while dragging.
+
+### 2. Solutions Implemented
+1. **Touch Keyboard Form Submission (`src/components/SearchDrawer.vue`, `src/components/views/WeatherView.vue`):**
+   - Wrapped `SearchDrawer.vue` input in `<form @submit.prevent="handleSearchSubmit">` with `enterkeyhint="search"`, `@keydown.enter.prevent` / `@keyup.enter.prevent`, IME/DOM `.value` sync in `performSearch`/`handleSearchSubmit`, explicit `blur()` on submit, `clearSearch()`, and a dedicated clickable **Search** submit button (`type="submit"`).
+   - Wrapped `WeatherView.vue` Open-Meteo city search in `<form @submit.prevent="handleSearch">` with `enterkeyhint="search"` and `type="submit"`.
+2. **Overlay Stacking & Escape Order (`src/components/ControlCenterDrawer.vue`, `src/components/SettingsModal.vue`, `src/App.vue`):**
+   - Raised `ControlCenterDrawer.vue` from `z-[90]` to `z-[120]` and placed `<ControlCenterDrawer>` after `<FullScreenView>` (`z-[100]`) in `App.vue` so the drawer always opens in front of active widgets (while staying beneath Clipboard toast `z-[200]`, wake shield `z-[250]`, and OLED screensaver `z-[99999]`).
+   - Raised `SettingsModal.vue` from `z-50` to `z-[110]` and updated `handleKeyDown` (`Escape`) to close `isControlCenterOpen` → `settings` → `activeFullScreen` in top-to-bottom stacking order.
+3. **Spotify Remote Volume Popover (`src/components/MediaBar.vue`, `src/stores/spotify.ts`, `src/types/spotify.ts`, `src/demo/mockData.ts`):**
+   - Added `supports_volume?: boolean` to `SpotifyDevice` and `supportsVolume`, `currentVolume`, `setVolume`, `stepVolume` (250ms trailing debounce coalescing rapid taps), and `toggleMute` (restoring `lastNonZeroVolume`) to `useSpotifyStore`, protected inside `optimisticLockUntil` (`3000ms`) with pre-tap rollback (`pendingRollbackVolume`) on error.
+   - Built a compact Volume trigger pill in `MediaBar.vue` opening a `<Teleport to="body">` (`z-[80]`) popover with Mute/Unmute, `−5%` / `+5%` buttons, `25% / 50% / 75% / 100%` presets, graceful fallback notice when `supports_volume === false`, and a custom `touch-none` pointer-captured slider (`onSliderPointerDown`/`Move`/`Up`/`Cancel`) so dragging updates local `draftVolume` smoothly and emits a single `PUT /me/player/volume` call on pointer release (avoiding native range `@pointerup`/`@change` reset ordering bugs on Android WebView).
+   - Added `PUT /me/player/volume` handling to `installDemoMockEngine()` in `src/demo/mockData.ts`.
+4. **Zero-Lag Home Assistant Brightness Slider (`src/components/cards/LightCard.vue`, `src/stores/homeAssistant.ts`):**
+   - Updated `LightCard.vue` so `onPointerDown` and `onPointerMove` update only local `draftBrightness` (`displayPercent`, disabling CSS transitions during drag), committing a single `set-brightness` service call on `onPointerUp` release (plus clean `onPointerCancel` revert).
+   - Added a `2500ms` per-entity `haBrightnessLocks` map inside `useHomeAssistantStore` so `setBrightness` applies immediate optimistic state and shields against stale intermediate `subscribeEntities` echoes until settled.
+
+### 3. Verification
+- `npm run build` (`vue-tsc && vite build`) and `npm run build:demo` passed cleanly with zero TypeScript or bundle errors.
+
+---
+
 ## Log Entry: 2026-11-27 (Entry 54)
 **Author:** Antigravity AI Assistant & Utkarsh  
 **Phase:** Isolated Interactive Web Demo, In-Memory Sandbox, GitHub Pages Deployment & First-Load Hardening

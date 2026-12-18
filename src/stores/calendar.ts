@@ -2,6 +2,41 @@ import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
 import { useTimezonesStore } from '@/stores/timezones';
 
+export type CalendarChimeStyle = 'chime' | 'bell';
+export type CalendarRsvpStatus = 'accepted' | 'declined' | 'tentative' | 'needs-action';
+
+export const extractEmailFromIcalUrl = (url: string): string => {
+  try {
+    const m = url.match(/\/calendar\/ical\/([^/]+)\//i);
+    if (m && m[1]) {
+      const decoded = decodeURIComponent(m[1]).trim().toLowerCase();
+      if (decoded.includes('@') && !decoded.startsWith('#')) {
+        return decoded;
+      }
+    }
+  } catch {
+    // Ignore malformed percent-encoding
+  }
+  return '';
+};
+
+export interface CalendarAlertSettings {
+  enabled: boolean;
+  leadMinutes: number;       // 0 | 1 | 5 | 10 | 15 (0 = at start only)
+  alertAtStart: boolean;     // Also chime right at start when leadMinutes > 0
+  soundEnabled: boolean;
+  soundStyle: CalendarChimeStyle;
+  autoDismissSeconds: number; // 0 = manual dismiss, or 20 | 45 | 60
+}
+
+export interface CalendarActiveAlert {
+  key: string;
+  event: CalendarEvent;
+  reason: 'upcoming' | 'starting' | 'snooze' | 'test';
+  minutesUntil: number;
+  triggeredAt: number;
+}
+
 export interface CalendarEvent {
   id: string;
   title: string;
@@ -11,6 +46,7 @@ export interface CalendarEvent {
   endTimeFormatted: string;   // E.g. "7:00 PM" in IST
   location?: string;
   description?: string;
+  descriptionHtml?: string;
   meetUrl?: string;
   isOngoing: boolean;
   isPassed: boolean;
@@ -20,36 +56,241 @@ export interface CalendarEvent {
   isTomorrow: boolean;
   dayLabel: string;
   startDateFormatted: string;
+  rsvpStatus?: CalendarRsvpStatus;
 }
 
 export const useCalendarStore = defineStore('calendar', () => {
   const FEED_URL_KEY = 'arcdock_calendar_feed_url';
   const USE_SAMPLE_KEY = 'arcdock_calendar_sample';
+  const ALERT_SETTINGS_KEY = 'arcdock_calendar_alert_settings';
+  const RSVP_EMAIL_KEY = 'arcdock_calendar_rsvp_email';
+
+  const DEFAULT_ALERT_SETTINGS: CalendarAlertSettings = {
+    enabled: true,
+    leadMinutes: 5,
+    alertAtStart: false,
+    soundEnabled: true,
+    soundStyle: 'chime',
+    autoDismissSeconds: 45,
+  };
+
+  const loadAlertSettings = (): CalendarAlertSettings => {
+    try {
+      const raw = localStorage.getItem(ALERT_SETTINGS_KEY);
+      if (!raw) return { ...DEFAULT_ALERT_SETTINGS };
+      return { ...DEFAULT_ALERT_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      return { ...DEFAULT_ALERT_SETTINGS };
+    }
+  };
 
   const timezones = useTimezonesStore();
 
   const storedUrl = localStorage.getItem(FEED_URL_KEY) || '';
   const storedSample = localStorage.getItem(USE_SAMPLE_KEY);
+  const storedRsvpEmail = localStorage.getItem(RSVP_EMAIL_KEY) || '';
+  const isDemoRuntime = Boolean((window as unknown as { __ARCDOCK_DEMO__?: boolean }).__ARCDOCK_DEMO__);
 
   const feedUrl = ref<string>(storedUrl);
-  // Default to sample mode only if user has not configured a feed URL
-  const useSampleEvents = ref<boolean>(storedSample !== null ? storedSample === 'true' : !storedUrl);
+  const rsvpEmail = ref<string>(storedRsvpEmail);
+  // Sample events are only used in Demo Mode (live mode reads strictly from configured iCal feed)
+  const useSampleEvents = ref<boolean>(isDemoRuntime || storedSample === 'true');
   const events = ref<CalendarEvent[]>([]);
   const isLoading = ref<boolean>(false);
   const lastSync = ref<Date | null>(null);
 
+  const alertSettings = ref<CalendarAlertSettings>(loadAlertSettings());
+  const activeAlert = ref<CalendarActiveAlert | null>(null);
+  const alertsSuppressed = ref<boolean>(false);
+
   let minuteTicker: number | null = null;
   let eventTimers: number[] = [];
+  let alertTimers: number[] = [];
+  let snoozeTimers: number[] = [];
+  let autoDismissTimer: number | null = null;
+  let sharedAudioCtx: AudioContext | null = null;
+  const handledAlertKeys = new Set<string>();
+
+  const unlockAudio = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!sharedAudioCtx) {
+        sharedAudioCtx = new AudioCtx();
+      }
+      if (sharedAudioCtx.state === 'suspended') {
+        sharedAudioCtx.resume().catch(() => {});
+      }
+    } catch {
+      // Audio playback is best-effort on restricted browsers
+    }
+  };
+
+  const playChime = (style: CalendarChimeStyle = alertSettings.value.soundStyle) => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!sharedAudioCtx) {
+        sharedAudioCtx = new AudioCtx();
+      }
+      const ctx = sharedAudioCtx;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const now = ctx.currentTime;
+      const playTone = (freq: number, startOffset: number, duration: number, peakGain: number, type: OscillatorType = 'sine') => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.0001, now + startOffset);
+        gain.gain.linearRampToValueAtTime(peakGain, now + startOffset + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + duration + 0.03);
+      };
+
+      if (style === 'bell') {
+        // Crisp two-strike desk bell
+        playTone(880, 0.0, 0.7, 0.24, 'triangle');
+        playTone(1318.51, 0.02, 0.55, 0.12, 'sine');
+        playTone(880, 0.34, 0.85, 0.22, 'triangle');
+        playTone(1318.51, 0.36, 0.7, 0.1, 'sine');
+      } else {
+        // Warm 3-note ascending reminder chime (C5 -> E5 -> G5)
+        playTone(523.25, 0.0, 0.55, 0.2, 'sine');
+        playTone(659.25, 0.16, 0.55, 0.2, 'sine');
+        playTone(783.99, 0.32, 0.9, 0.22, 'sine');
+      }
+    } catch {
+      // Ignore audio errors
+    }
+  };
+
+  const clearAutoDismissTimer = () => {
+    if (autoDismissTimer !== null) {
+      window.clearTimeout(autoDismissTimer);
+      autoDismissTimer = null;
+    }
+  };
+
+  const dismissAlert = () => {
+    clearAutoDismissTimer();
+    activeAlert.value = null;
+  };
+
+  const triggerAlert = (
+    ev: CalendarEvent,
+    reason: CalendarActiveAlert['reason'],
+    minutesUntil: number,
+    forceSound = false
+  ) => {
+    if (reason !== 'test' && (alertsSuppressed.value || !alertSettings.value.enabled)) {
+      return;
+    }
+
+    const key = `${ev.id}::${ev.startTime}::${reason}`;
+    if (reason !== 'test' && reason !== 'snooze') {
+      if (handledAlertKeys.has(key)) return;
+      handledAlertKeys.add(key);
+    }
+
+    clearAutoDismissTimer();
+    activeAlert.value = {
+      key,
+      event: ev,
+      reason,
+      minutesUntil: Math.max(0, minutesUntil),
+      triggeredAt: Date.now(),
+    };
+
+    if (forceSound || alertSettings.value.soundEnabled) {
+      playChime(alertSettings.value.soundStyle);
+    }
+
+    const dismissSec = alertSettings.value.autoDismissSeconds;
+    if (dismissSec > 0 && reason !== 'test') {
+      autoDismissTimer = window.setTimeout(() => {
+        dismissAlert();
+      }, dismissSec * 1000);
+    }
+  };
+
+  const snoozeAlert = (minutes = 5) => {
+    const current = activeAlert.value;
+    dismissAlert();
+    if (!current) return;
+
+    const timer = window.setTimeout(() => {
+      if (!alertsSuppressed.value && alertSettings.value.enabled) {
+        const startMs = new Date(current.event.startTime).getTime();
+        const minsLeft = Math.max(0, Math.round((startMs - Date.now()) / 60000));
+        triggerAlert(current.event, 'snooze', minsLeft);
+      }
+    }, minutes * 60 * 1000);
+    snoozeTimers.push(timer);
+  };
+
+  const setAlertsSuppressed = (suppressed: boolean) => {
+    alertsSuppressed.value = suppressed;
+    if (suppressed && activeAlert.value && activeAlert.value.reason !== 'test') {
+      dismissAlert();
+    }
+  };
+
+  const updateAlertSettings = (patch: Partial<CalendarAlertSettings>) => {
+    alertSettings.value = { ...alertSettings.value, ...patch };
+    localStorage.setItem(ALERT_SETTINGS_KEY, JSON.stringify(alertSettings.value));
+    if (!alertSettings.value.enabled && activeAlert.value && activeAlert.value.reason !== 'test') {
+      dismissAlert();
+    }
+    refreshEventStatuses();
+  };
+
+  const testAlert = () => {
+    unlockAudio();
+    const candidate = nextUpcomingEvent.value || events.value[0];
+    const now = new Date();
+    const startDt = new Date(now.getTime() + 5 * 60000);
+    const endDt = new Date(now.getTime() + 35 * 60000);
+    const sampleEv: CalendarEvent = candidate || {
+      id: 'demo-alert-test',
+      title: 'Product Sync & Roadmap Review',
+      startTime: startDt.toISOString(),
+      endTime: endDt.toISOString(),
+      startTimeFormatted: startDt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      endTimeFormatted: endDt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      formattedTimeRange: `${startDt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${endDt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      location: 'Google Meet',
+      meetUrl: 'https://meet.google.com',
+      isOngoing: false,
+      isPassed: false,
+      minutesUntil: alertSettings.value.leadMinutes || 5,
+      isToday: true,
+      isTomorrow: false,
+      dayLabel: 'Today',
+      startDateFormatted: now.toDateString(),
+    };
+    triggerAlert(sampleEv, 'test', alertSettings.value.leadMinutes, true);
+  };
 
   // Re-evaluates isOngoing, isPassed, and minutesUntil dynamically against current client clock
-  // and schedules exact start/end timers so the UI updates without requiring network fetches
+  // and schedules exact start/end/reminder timers so the UI updates without requiring network fetches
   const refreshEventStatuses = () => {
     if (events.value.length === 0) return;
     const nowMs = Date.now();
 
-    // Clear previous pending transition timers
+    // Clear previous pending transition and alert timers
     eventTimers.forEach((t) => window.clearTimeout(t));
     eventTimers = [];
+    alertTimers.forEach((t) => window.clearTimeout(t));
+    alertTimers = [];
+
+    const cfg = alertSettings.value;
+    const leadMs = Math.max(0, cfg.leadMinutes) * 60 * 1000;
 
     events.value = events.value.map((ev) => {
       const startMs = new Date(ev.startTime).getTime();
@@ -77,19 +318,46 @@ export const useCalendarStore = defineStore('calendar', () => {
         }
       }
 
-      if (
+      const updatedEv =
         ev.isOngoing !== isOngoing ||
         ev.isPassed !== isPassed ||
         ev.minutesUntil !== minutesUntil
-      ) {
-        return {
-          ...ev,
-          isOngoing,
-          isPassed,
-          minutesUntil,
-        };
+          ? {
+              ...ev,
+              isOngoing,
+              isPassed,
+              minutesUntil,
+            }
+          : ev;
+
+      // Schedule & evaluate calendar alerts if enabled, not in Car Mode, and not declined (RSVP = No)
+      if (cfg.enabled && !alertsSuppressed.value && !isPassed && updatedEv.rsvpStatus !== 'declined') {
+        const msUntilStart = startMs - nowMs;
+
+        // 1. Lead-time reminder
+        if (cfg.leadMinutes > 0) {
+          const triggerAtMs = startMs - leadMs;
+          const msUntilTrigger = triggerAtMs - nowMs;
+          if (msUntilTrigger > 0 && msUntilTrigger <= 24 * 3600 * 1000) {
+            const t = window.setTimeout(() => refreshEventStatuses(), msUntilTrigger + 250);
+            alertTimers.push(t);
+          } else if (msUntilStart <= leadMs && msUntilStart > -60_000) {
+            triggerAlert(updatedEv, 'upcoming', Math.max(0, minutesUntil));
+          }
+        }
+
+        // 2. Start-of-meeting reminder (when leadMinutes === 0 or alertAtStart is enabled)
+        if (cfg.leadMinutes === 0 || cfg.alertAtStart) {
+          if (msUntilStart > 0 && msUntilStart <= 24 * 3600 * 1000) {
+            const t = window.setTimeout(() => refreshEventStatuses(), msUntilStart + 250);
+            alertTimers.push(t);
+          } else if (msUntilStart <= 15_000 && msUntilStart >= -60_000) {
+            triggerAlert(updatedEv, 'starting', 0);
+          }
+        }
       }
-      return ev;
+
+      return updatedEv;
     });
   };
 
@@ -151,6 +419,26 @@ export const useCalendarStore = defineStore('calendar', () => {
         isTomorrow: false,
         dayLabel: 'Today',
         startDateFormatted: todayStr,
+      },
+      {
+        id: 'sample-declined',
+        title: 'Optional Vendor Demo (Declined)',
+        startTime: e2Start.toISOString(),
+        endTime: e2End.toISOString(),
+        startTimeFormatted: fmt(e2Start),
+        endTimeFormatted: fmt(e2End),
+        location: 'Google Meet',
+        description: 'Marked No — shown striked with reminders muted',
+        meetUrl: 'https://meet.google.com/declined-demo',
+        isOngoing: false,
+        isPassed: false,
+        minutesUntil: 180,
+        formattedTimeRange: formatRange(e2Start, e2End),
+        isToday: true,
+        isTomorrow: false,
+        dayLabel: 'Today',
+        startDateFormatted: todayStr,
+        rsvpStatus: 'declined',
       },
       {
         id: 'sample-2',
@@ -291,6 +579,99 @@ export const useCalendarStore = defineStore('calendar', () => {
     return null;
   };
 
+  const mapPartstatToRsvp = (raw?: string): CalendarRsvpStatus | undefined => {
+    const clean = (raw || '').trim().toUpperCase();
+    if (clean === 'ACCEPTED') return 'accepted';
+    if (clean === 'DECLINED') return 'declined';
+    if (clean === 'TENTATIVE') return 'tentative';
+    if (clean === 'NEEDS-ACTION') return 'needs-action';
+    return undefined;
+  };
+
+  const unescapeIcsText = (raw: string): string => {
+    return raw
+      .replace(/\\n|\\N/gi, '\n')
+      .replace(/\\,/g, ',')
+      .replace(/\\;/g, ';')
+      .replace(/\\\\/g, '\\');
+  };
+
+  const formatIcsDescription = (raw: string): { plainText: string; safeHtml: string } => {
+    const unescaped = unescapeIcsText(raw).trim();
+    if (!unescaped) return { plainText: '', safeHtml: '' };
+
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(unescaped, 'text/html');
+      const ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'DEL', 'BR', 'P', 'UL', 'OL', 'LI', 'A', 'DIV', 'SPAN']);
+
+      const sanitizeNode = (node: Node): Node | null => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent || '';
+          if (!text.includes('\n')) {
+            return document.createTextNode(text);
+          }
+          const frag = document.createDocumentFragment();
+          const lines = text.split('\n');
+          lines.forEach((line, idx) => {
+            if (line) frag.appendChild(document.createTextNode(line));
+            if (idx < lines.length - 1) frag.appendChild(document.createElement('br'));
+          });
+          return frag;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return null;
+
+        const el = node as HTMLElement;
+        const tag = el.tagName.toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'OBJECT') {
+          return null;
+        }
+
+        if (!ALLOWED_TAGS.has(tag)) {
+          const frag = document.createDocumentFragment();
+          el.childNodes.forEach((child) => {
+            const cleanChild = sanitizeNode(child);
+            if (cleanChild) frag.appendChild(cleanChild);
+          });
+          return frag;
+        }
+
+        const cleanEl = document.createElement(tag.toLowerCase());
+        if (tag === 'A') {
+          const href = el.getAttribute('href') || '';
+          if (/^(https?:\/\/|mailto:)/i.test(href.trim())) {
+            cleanEl.setAttribute('href', href.trim());
+            cleanEl.setAttribute('target', '_blank');
+            cleanEl.setAttribute('rel', 'noopener noreferrer');
+          }
+        }
+
+        el.childNodes.forEach((child) => {
+          const cleanChild = sanitizeNode(child);
+          if (cleanChild) cleanEl.appendChild(cleanChild);
+        });
+        return cleanEl;
+      };
+
+      const container = document.createElement('div');
+      doc.body.childNodes.forEach((child) => {
+        const cleanChild = sanitizeNode(child);
+        if (cleanChild) container.appendChild(cleanChild);
+      });
+
+      const plainText = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+      return {
+        plainText,
+        safeHtml: container.innerHTML.trim(),
+      };
+    } catch {
+      const stripped = unescaped.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      return { plainText: stripped, safeHtml: '' };
+    }
+  };
+
+  const detectedOwnerEmail = computed(() => rsvpEmail.value.trim().toLowerCase() || extractEmailFromIcalUrl(feedUrl.value));
+
   const parseIcsText = (icsData: string): CalendarEvent[] => {
     const rawEvents: CalendarEvent[] = [];
     // RFC 5545 unfolding: Lines beginning with space or tab are continuations of the previous line
@@ -303,10 +684,19 @@ export const useCalendarStore = defineStore('calendar', () => {
     // 1. Scan and index all VTIMEZONE blocks in the ICS to get exact offsets
     const vtimezoneMap: Record<string, string> = {};
     let inTz = false;
+    let inEvent = false;
     let curTzId = '';
+    let calHeaderEmail = '';
     for (const line of lines) {
       const trimmed = line.trim();
-      if (trimmed === 'BEGIN:VTIMEZONE') {
+      if (trimmed === 'BEGIN:VEVENT') {
+        inEvent = true;
+      } else if (trimmed === 'END:VEVENT') {
+        inEvent = false;
+      } else if (!inEvent && !inTz && trimmed.startsWith('X-WR-CALNAME:')) {
+        const calName = trimmed.slice(13).trim().toLowerCase();
+        if (calName.includes('@')) calHeaderEmail = calName;
+      } else if (trimmed === 'BEGIN:VTIMEZONE') {
         inTz = true;
         curTzId = '';
       } else if (trimmed === 'END:VTIMEZONE') {
@@ -324,7 +714,10 @@ export const useCalendarStore = defineStore('calendar', () => {
       }
     }
 
+    const ownerEmail = detectedOwnerEmail.value || calHeaderEmail;
+
     let currentEvent: Record<string, string> = {};
+    let currentAttendees: { email: string; partstat: string }[] = [];
 
     const formatTime = (d: Date) => {
       const is12h = timezones.timeFormat === '12h';
@@ -344,21 +737,37 @@ export const useCalendarStore = defineStore('calendar', () => {
       const trimmed = line.trim();
       if (trimmed === 'BEGIN:VEVENT') {
         currentEvent = {};
+        currentAttendees = [];
       } else if (trimmed === 'END:VEVENT' && Object.keys(currentEvent).length > 0) {
         // Skip explicitly cancelled events (avoids ghost duplicates when meetings are moved or updated)
         const status = (currentEvent['STATUS'] || '').toUpperCase();
         if (status === 'CANCELLED') {
           currentEvent = {};
+          currentAttendees = [];
           continue;
         }
 
-        const summary = currentEvent['SUMMARY'] || 'Untitled Event';
+        // Determine current user's RSVP status from ATTENDEE PARTSTAT
+        let rsvpStatus: CalendarRsvpStatus | undefined;
+        if (currentAttendees.length > 0) {
+          const ownerMatch = ownerEmail
+            ? currentAttendees.find((a) => a.email === ownerEmail)
+            : undefined;
+          if (ownerMatch) {
+            rsvpStatus = mapPartstatToRsvp(ownerMatch.partstat);
+          } else if (currentAttendees.length === 1) {
+            rsvpStatus = mapPartstatToRsvp(currentAttendees[0].partstat);
+          }
+        }
+
+        const summary = unescapeIcsText(currentEvent['SUMMARY'] || 'Untitled Event');
         const startStr = currentEvent['DTSTART'] || '';
         const startTzid = currentEvent['DTSTART_TZID'] || '';
         const endStr = currentEvent['DTEND'] || startStr;
         const endTzid = currentEvent['DTEND_TZID'] || startTzid;
-        const location = currentEvent['LOCATION'] || '';
-        const desc = currentEvent['DESCRIPTION'] || '';
+        const location = unescapeIcsText(currentEvent['LOCATION'] || '');
+        const rawDesc = currentEvent['DESCRIPTION'] || '';
+        const { plainText: desc, safeHtml: descHtml } = formatIcsDescription(rawDesc);
 
         const startDate = parseIcsDate(startStr, startTzid, vtimezoneMap);
         const parsedEndDate = parseIcsDate(endStr, endTzid, vtimezoneMap);
@@ -389,7 +798,7 @@ export const useCalendarStore = defineStore('calendar', () => {
             const startDateFormatted = startDate.toLocaleDateString('en-US', { timeZone: TARGET_TIMEZONE, weekday: 'long', month: 'short', day: 'numeric' });
 
             // Extract Google Meet or Zoom URLs
-            const textToSearch = `${location} ${desc}`;
+            const textToSearch = `${location} ${rawDesc}`;
             const meetMatch = textToSearch.match(/https:\/\/(meet\.google\.com\/[a-z0-9-]+|.*\.zoom\.us\/j\/[0-9]+|teams\.microsoft\.com\/l\/meetup-join\/[^\s<">]+)/i);
 
             const formatRange = (s: Date, e: Date) => {
@@ -425,6 +834,12 @@ export const useCalendarStore = defineStore('calendar', () => {
               if (!existingMatch.description && desc) {
                 existingMatch.description = desc;
               }
+              if (!existingMatch.descriptionHtml && descHtml) {
+                existingMatch.descriptionHtml = descHtml;
+              }
+              if (!existingMatch.rsvpStatus && rsvpStatus) {
+                existingMatch.rsvpStatus = rsvpStatus;
+              }
             } else {
               rawEvents.push({
                 id: uid || `event-${Date.now()}-${Math.random()}`,
@@ -435,6 +850,7 @@ export const useCalendarStore = defineStore('calendar', () => {
                 endTimeFormatted: formatTime(finalEndDate),
                 location: location || undefined,
                 description: desc || undefined,
+                descriptionHtml: descHtml || undefined,
                 meetUrl: meetMatch ? meetMatch[0] : undefined,
                 isOngoing,
                 isPassed,
@@ -444,17 +860,28 @@ export const useCalendarStore = defineStore('calendar', () => {
                 isTomorrow,
                 dayLabel,
                 startDateFormatted,
+                rsvpStatus,
               });
             }
           }
         }
         currentEvent = {};
+        currentAttendees = [];
       } else if (trimmed.includes(':')) {
         const idx = trimmed.indexOf(':');
         const keyPart = trimmed.slice(0, idx);
         const val = trimmed.slice(idx + 1);
         const key = keyPart.split(';')[0].toUpperCase();
         currentEvent[key] = val;
+
+        if (key === 'ATTENDEE') {
+          const email = val.replace(/^mailto:/i, '').trim().toLowerCase();
+          const partMatch = keyPart.match(/PARTSTAT=([^;]+)/i);
+          const partstat = partMatch ? partMatch[1].replace(/["']/g, '').trim() : '';
+          if (email || partstat) {
+            currentAttendees.push({ email, partstat });
+          }
+        }
 
         if (keyPart.includes('TZID=')) {
           const tzid = keyPart.split('TZID=')[1].split(';')[0].replace(/["']/g, '');
@@ -522,6 +949,12 @@ export const useCalendarStore = defineStore('calendar', () => {
     fetchCalendar();
   };
 
+  const setRsvpEmail = (email: string) => {
+    rsvpEmail.value = email.trim().toLowerCase();
+    localStorage.setItem(RSVP_EMAIL_KEY, rsvpEmail.value);
+    fetchCalendar();
+  };
+
   const setUseSampleEvents = (val: boolean) => {
     useSampleEvents.value = val;
     localStorage.setItem(USE_SAMPLE_KEY, String(val));
@@ -555,11 +988,13 @@ export const useCalendarStore = defineStore('calendar', () => {
   });
 
   const nextUpcomingEvent = computed(() => {
-    return events.value.find((e) => !e.isPassed) || null;
+    return events.value.find((e) => !e.isPassed && e.rsvpStatus !== 'declined') || null;
   });
 
   const radarEvent = computed(() => {
-    return events.value.find((e) => !e.isPassed && (e.isOngoing || (e.minutesUntil >= 0 && e.minutesUntil <= 30))) || null;
+    return events.value.find(
+      (e) => !e.isPassed && e.rsvpStatus !== 'declined' && (e.isOngoing || (e.minutesUntil >= 0 && e.minutesUntil <= 30))
+    ) || null;
   });
 
   // Automated Background Polling (Every 30 Minutes)
@@ -585,6 +1020,11 @@ export const useCalendarStore = defineStore('calendar', () => {
     }
     eventTimers.forEach((t) => window.clearTimeout(t));
     eventTimers = [];
+    alertTimers.forEach((t) => window.clearTimeout(t));
+    alertTimers = [];
+    snoozeTimers.forEach((t) => window.clearTimeout(t));
+    snoozeTimers = [];
+    clearAutoDismissTimer();
   };
 
   // Re-format times whenever the user toggles 12h/24h in Settings
@@ -600,6 +1040,8 @@ export const useCalendarStore = defineStore('calendar', () => {
 
   return {
     feedUrl,
+    rsvpEmail,
+    detectedOwnerEmail,
     useSampleEvents,
     events,
     isLoading,
@@ -609,10 +1051,21 @@ export const useCalendarStore = defineStore('calendar', () => {
     currentDateFormatted,
     todayEvents,
     groupedEvents,
+    alertSettings,
+    activeAlert,
+    alertsSuppressed,
     fetchCalendar,
     startPolling,
     stopPolling,
     setFeedUrl,
+    setRsvpEmail,
     setUseSampleEvents,
+    unlockAudio,
+    playChime,
+    updateAlertSettings,
+    dismissAlert,
+    snoozeAlert,
+    setAlertsSuppressed,
+    testAlert,
   };
 });

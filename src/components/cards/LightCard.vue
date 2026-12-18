@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { HassEntity } from '@/types/homeAssistant';
 import { Lightbulb, SunMedium, Check } from 'lucide-vue-next';
 
@@ -25,6 +25,18 @@ const brightnessPercent = computed(() => {
   return Math.round((raw / 255) * 100);
 });
 
+const draftBrightness = ref(brightnessPercent.value);
+
+watch(brightnessPercent, (val) => {
+  if (!isDragging.value) {
+    draftBrightness.value = val;
+  }
+});
+
+const displayPercent = computed(() => {
+  return isDragging.value ? draftBrightness.value : brightnessPercent.value;
+});
+
 const calculatePercentFromPointer = (e: PointerEvent): number => {
   if (!sliderRef.value) return 0;
   const rect = sliderRef.value.getBoundingClientRect();
@@ -36,33 +48,49 @@ const calculatePercentFromPointer = (e: PointerEvent): number => {
 const onPointerDown = (e: PointerEvent) => {
   isDragging.value = true;
   (e.target as HTMLElement)?.setPointerCapture?.(e.pointerId);
-  const percent = calculatePercentFromPointer(e);
-  emit('set-brightness', props.entity.entity_id, percent);
+  draftBrightness.value = calculatePercentFromPointer(e);
 };
 
 const onPointerMove = (e: PointerEvent) => {
   if (!isDragging.value) return;
-  const percent = calculatePercentFromPointer(e);
-  emit('set-brightness', props.entity.entity_id, percent);
+  draftBrightness.value = calculatePercentFromPointer(e);
 };
 
-const onPointerUp = (e: PointerEvent) => {
-  if (!isDragging.value) return;
-  isDragging.value = false;
+const releaseCapture = (e: PointerEvent) => {
   try {
     (e.target as HTMLElement)?.releasePointerCapture?.(e.pointerId);
   } catch {}
 };
 
+const onPointerUp = (e: PointerEvent) => {
+  if (!isDragging.value) return;
+  const finalPercent = calculatePercentFromPointer(e);
+  draftBrightness.value = finalPercent;
+  isDragging.value = false;
+  releaseCapture(e);
+  // Single HA service call only after finger/mouse release
+  emit('set-brightness', props.entity.entity_id, finalPercent);
+};
+
+const onPointerCancel = (e: PointerEvent) => {
+  if (!isDragging.value) return;
+  isDragging.value = false;
+  draftBrightness.value = brightnessPercent.value;
+  releaseCapture(e);
+};
+
 const openBrightness = () => {
+  draftBrightness.value = brightnessPercent.value;
   isAdjusting.value = true;
 };
 
 const closeBrightness = () => {
+  isDragging.value = false;
   isAdjusting.value = false;
 };
 
 const setPreset = (percent: number) => {
+  draftBrightness.value = percent;
   emit('set-brightness', props.entity.entity_id, percent);
 };
 </script>
@@ -134,7 +162,7 @@ const setPreset = (percent: number) => {
               {{ entity.attributes.friendly_name || entity.entity_id }}
             </h4>
             <p class="text-xs font-mono font-bold text-amber-300">
-              {{ brightnessPercent }}% Brightness
+              {{ displayPercent }}% Brightness
             </p>
           </div>
           <button
@@ -145,19 +173,20 @@ const setPreset = (percent: number) => {
           </button>
         </div>
 
-        <!-- Generous, Full-Width Touch Slider Track (Easy to Drag on Phone) -->
+        <!-- Generous, Full-Width Touch Slider Track (Zero API spam during drag; commits on release) -->
         <div
           ref="sliderRef"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
           @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
+          @pointercancel="onPointerCancel"
           class="h-12 rounded-xl bg-neutral-800 border border-white/10 relative overflow-hidden cursor-pointer touch-none flex items-center select-none"
         >
           <!-- Active Filled Bar -->
           <div
-            class="h-full bg-amber-400 transition-all duration-75 relative flex items-center"
-            :style="{ width: `${brightnessPercent}%` }"
+            class="h-full bg-amber-400 relative flex items-center"
+            :class="{ 'transition-all duration-75': !isDragging }"
+            :style="{ width: `${displayPercent}%` }"
           >
             <div class="absolute right-0 top-0 bottom-0 w-2.5 bg-white rounded-full shadow-md" />
           </div>
@@ -167,7 +196,7 @@ const setPreset = (percent: number) => {
               <SunMedium class="w-4 h-4 text-amber-300" />
               <span>Slide to adjust</span>
             </span>
-            <span class="font-mono text-white text-sm font-bold">{{ brightnessPercent }}%</span>
+            <span class="font-mono text-white text-sm font-bold">{{ displayPercent }}%</span>
           </div>
         </div>
 
@@ -179,7 +208,7 @@ const setPreset = (percent: number) => {
             @click.stop="setPreset(p)"
             class="min-h-[40px] py-2 rounded-xl text-xs font-bold border transition-all active:scale-90 cursor-pointer shadow-sm flex items-center justify-center"
             :class="
-              brightnessPercent === p
+              displayPercent === p
                 ? 'bg-amber-400 text-black border-amber-400 font-extrabold shadow-sm'
                 : 'bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white border-white/10'
             "

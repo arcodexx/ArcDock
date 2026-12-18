@@ -158,7 +158,8 @@ ArcDock in **Car Mode** serves as a handy passenger remote. Anyone in the car ca
    * **Rule:** Filter out trailing repeat duplicates of the currently playing track and tracks already in the queue using a `seenIds` set.
 7. **Optimistic Locking vs. Polling Latency:**
    * Spotify's backend uses eventual consistency CDN caches. Background polling can return stale state that overwrites an action the user just tapped.
-   * **Rule:** Use a 2.5s–3s lock (`optimisticLockUntil`) after any user action (Play, Pause, Skip, Like, Shuffle, Repeat, Seek). During this lock window, preserve user controls (`is_playing`, `shuffle_state`, `repeat_state`, `progress_ms`) unless the track ID changed (indicating a skip landed). Relax background polling to 4s (playing), 6s (paused), and 10s (idle). Provide a manual sync button in the Top Bar.
+   * **Rule:** Use a 2.5s–3s lock (`optimisticLockUntil`) after any user action (Play, Pause, Skip, Like, Shuffle, Repeat, Seek, Volume). During this lock window, preserve user controls (`is_playing`, `shuffle_state`, `repeat_state`, `progress_ms`, `device.volume_percent`) unless the track ID changed (indicating a skip landed). Relax background polling to 4s (playing), 6s (paused), and 10s (idle). Provide a manual sync button in the Top Bar.
+   * **Search & Volume UX:** `SearchDrawer.vue` uses a native `<form @submit.prevent>` wrapper (`enterkeyhint="search"`, DOM `.value` IME sync, blur-on-submit) alongside an explicit Search button so mobile touch keyboards execute searches immediately on Enter without hiding first. `MediaBar.vue` exposes a compact Volume button + `<Teleport>` popover (`z-[80]`) with a pointer-captured `touch-none` slider that commits once on release, `±5%` step buttons coalesced over `250ms`, Mute/Unmute, and `25%–100%` presets (disabling remote changes cleanly when a target reports `supports_volume: false`).
 8. **Playlist 403 Fast-Fail:**
    * **Rule:** When fetching playlist tracks, if `/items` or `/playlists/{id}` returns a `403 Forbidden`, abort immediately and re-throw. Do not execute subsequent doomed fallback endpoints.
 
@@ -219,11 +220,11 @@ ArcDock is designed as an all-in-one appliance: Home Assistant Core runs locally
   * In **Car Mode**: Suspends the Home Assistant service, reclaiming ~500 MB–1 GB RAM, eliminating SQLite writes, and conserving 100% background CPU.
 * **UI Architecture (Split-Grid on Landscape Display):**
   * `SplitPane.vue`: High-performance touch-draggable splitter (35%–72% width limits, persistent ratio in `localStorage`) with 1-tap chevron collapse and a discreet 20px edge reopen tab with buffer padding (`pr-8 sm:pr-10`) to keep Spotify controls unobstructed.
-  * `MediaBar.vue`: Bounded inside the media pane so Spotify controls (Device Switcher, Sync, Search, Playlists, Queue) never bleed above the IoT surface.
+  * `MediaBar.vue`: Bounded inside the media pane so Spotify controls (Device Switcher, Sync, Volume Popover, Search, Playlists, Queue) never bleed above the IoT surface.
   * `DeskIoTPanel.vue`: Compact landscape toolbar with connection status indicator, compact scenes icon dropdown (`Sparkles`), dedicated All-Off button (`Power`), and unified square tile grid (`LightCard.vue`, `SwitchCard.vue`).
-  * `LightCard.vue`: Single-toggle square tile with solid opaque thumb-friendly brightness modal (100% opaque, 44px slider track, quick preset chips).
+  * `LightCard.vue`: Single-toggle square tile with solid opaque thumb-friendly brightness modal (100% opaque, 48px `touch-none` slider track updating local `draftBrightness` at full frame rate during drag and committing a single Home Assistant `turn_on`/`turn_off` service call on `pointerup` release, quick preset chips, backed by a `2500ms` per-entity `haBrightnessLocks` optimistic guard in `homeAssistant.ts`).
   * `TopBar.vue`: Slimmed to `h-11` with icon-only mode button and plain-language confirmation modal teleported directly to `document.body` (`<Teleport to="body">`, `z-[100]`) to ensure the middle dragger line never overlaps it.
-  * `SettingsModal.vue`: Dedicated Full-Screen View (`fixed inset-0 w-screen h-screen`) with native mobile top bar and comfortable vertical scrolling.
+  * `SettingsModal.vue`: Dedicated Full-Screen View (`fixed inset-0 z-[110] w-screen h-screen`) rendered above open widgets (`z-[100]`) with native mobile top bar and comfortable vertical scrolling.
 
 ---
 
@@ -308,7 +309,7 @@ ArcDock resolves this with a **Dual-State Dynamic Canvas** and a **Top-Down Cont
 * **Zero Duplication on Standby:** When Spotify is paused, the right pane strictly renders Smart Desk environment controls (`DeskIoTPanel.vue`), complementing the left pane's work hub (`StandbyWorkHub.vue`) without any overlapping or duplicate cards.
 
 #### 3. The Top-to-Down "Desk Control Center" Drawer
-* **The Gesture:** Swiping down from anywhere on the Top Bar (or tapping the discreet central pull pill `━`) slides down a full-width pitch-black AMOLED drawer (`z-[90]`).
+* **The Gesture:** Swiping down from anywhere on the Top Bar (or tapping the discreet central pull pill `━`) slides down a full-width pitch-black AMOLED drawer (`z-[120]`), always layered in front of open `FullScreenView` widgets (`z-[100]`) and dismissed first on `Escape`.
 * **The Launcher Grid:** Displays the complete glanceable widget launcher grid with star favorite toggles and in-context full-screen expansions:
   1. `[ 🌦️ Weather Station ]`
   2. `[ 🐙 GitHub Activity Hub ]`
@@ -325,7 +326,8 @@ ArcDock resolves this with a **Dual-State Dynamic Canvas** and a **Top-Down Cont
 #### 4. Contextual In-Widget Settings Architecture
 Rather than cramming API keys and city searches into a distant centralized settings modal, each widget directly manages its own configuration in context inside its Full-Screen view:
 * **Weather Station (`WeatherView.vue`):** Features a `[ ⚙️ Location ]` button in the header. Houses live Open-Meteo city search (Enter/Search triggers), matching locations list with coordinates, and GPS auto-location toggle. Selecting a city reloads the forecast on screen instantly.
-* **GitHub Activity Hub (`GitHubView.vue`):** Features a `[ ⚙️ Account Credentials ]` button in the header to update username and personal access token with instant sync.
+* **GitHub Activity Hub (`GitHubView.vue`):** Features a `[ ⚙️ Account Credentials ]` button in the header to update username and personal access token with instant sync, locale-safe 14-day heatmap with numeric dates, tap-to-inspect day activity, weekly comparison (`7d` vs prior `7d`), filterable PRs (`All` / `Needs Review` / `My PRs`), and recent commits/activity timeline.
+* **Daily Agenda & Meeting Alerts (`CalendarView.vue`, `CalendarAlertOverlay.vue`):** Features a `[ ⚙️ Settings ]` button in the header housing private iCal `.ics` source configuration, dynamic RSVP email default extracted from the user's Google iCal URL (`extractEmailFromIcalUrl`, overridable for secondary/non-Google feeds) for `ATTENDEE` `PARTSTAT` detection (rendering declined `"No"` events with strikethrough and muting alerts/chimes), and configurable screen-wide meeting reminders (On/Off toggle, `At Start` / `1m` / `5m` default / `10m` / `15m` lead times, optional start chime, Web Audio `Soft Chime` / `Double Bell` audio styles, auto-dismiss selector, and instant test preview). Event rows omit join buttons and open a tap-to-view Event Details popup rendering sanitized HTML descriptions (`DOMParser` allowlist + RFC 5545 unescaping). Reminders render at `z-[100000]` over the OLED screensaver (temporarily restoring display brightness if asleep) and are automatically suppressed in Car Mode.
 * **Domestic Courier Tracker (`DeliveryView.vue`):** Features `[ + Track Package ]` alongside free multi-carrier live shipment tracking (zero API keys required via ShipTrack).
 * **Main Settings (`SettingsModal.vue`):** Freed up completely from widget clutter to focus strictly on system and hardware setup (Desk/Car profile, Lock PIN, 12h/24h toggle, Spotify PKCE, and Home Assistant Core connection).
 

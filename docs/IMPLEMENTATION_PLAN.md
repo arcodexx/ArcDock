@@ -26,7 +26,8 @@
 ### Step 1.4: Spotify Extended Remote Features
 - [x] Build Playlists Drawer (`GET /v1/me/playlists`, tracklist drilldown, instant Play All, individual track Play and Add to Queue).
 - [x] Build Live Queue Drawer (`GET /v1/me/player/queue`, clean `seenIds` loop deduplication, "+ Add Songs" shortcut, jump to track).
-- [x] Build Catalog Search Drawer (`GET /v1/search?type=track&limit=10`, debounced search, Play Now & + Add to Queue).
+- [x] Build Catalog Search Drawer (`GET /v1/search?type=track&limit=10`, debounced search, `<form @submit.prevent>` + `enterkeyhint="search"` virtual keyboard Enter handling with explicit Search button, Play Now & + Add to Queue).
+- [x] Build Spotify Playback Device Volume Control (`PUT /me/player/volume` in `MediaBar.vue` popover with release-only `touch-none` slider, `250ms` coalesced `±5%` step buttons, Mute/Unmute, `25%/50%/75%/100%` presets, `supports_volume` guard, optimistic lock, and Demo Mode mock).
 - [x] Build Modern Spotify Library Toggle (+ / ✓ Button): Migrated to unified `/v1/me/library` endpoints (`GET /me/library/contains`, `PUT /me/library`, `DELETE /me/library`) with instant optimistic feedback.
 - [x] Build Device Switcher modal (`GET /v1/me/player/devices`, seamless playback transfer).
 
@@ -39,7 +40,7 @@
 ### Step 1.6: Code Review & Hardware Hardening (Tier 1 & Tier 2)
 - [x] Remove `backdrop-brightness` CSS filters from all drawers to protect 120Hz GPU compositor budget.
 - [x] Wall-clock progress bar ticker eliminating timer drift.
-- [x] Extended optimistic lock protecting shuffle, repeat, and progress alongside playback state.
+- [x] Extended optimistic lock protecting shuffle, repeat, progress, and active device volume alongside playback state.
 - [x] Abort redundant fallback requests immediately on 403 Forbidden playlists.
 - [x] In-memory color extraction palette cache (30 items) with memory release.
 - [x] Minute-synchronized digital clock (60s tick interval) reducing idle CPU wakeups by 60x.
@@ -72,11 +73,11 @@
   - Auto-collapses to full-width Spotify remote in Car Mode.
 - [x] Build Smart Lights & IoT UI Components:
   - `DeskIoTPanel.vue`: Compact landscape toolbar with status pill (`Mock Mode` / `Live`), compact scenes icon dropdown (`Sparkles`), and dedicated All-Off button (`Power`).
-  - `LightCard.vue`: Single-toggle square card with a solid opaque thumb-friendly brightness modal (100% opaque, 44px slider track, quick preset chips).
+  - `LightCard.vue`: Single-toggle square card with a solid opaque thumb-friendly brightness modal (100% opaque, release-only `touch-none` slider track with local `draftBrightness` and `2500ms` optimistic lock in `homeAssistant.ts`, quick preset chips).
   - `SwitchCard.vue`: Single-toggle square appliance card with animated fan/power icon and clean On/Off indicator.
-  - `MediaBar.vue`: Dedicated Spotify sub-header mounted inside the media column, preventing controls from bleeding above the IoT panel.
+  - `MediaBar.vue`: Dedicated Spotify sub-header mounted inside the media column (Device Switcher, Sync, Volume Popover, Search, Playlists, Queue), preventing controls from bleeding above the IoT panel.
   - `TopBar.vue`: Slimmed to `h-11` with icon-only mode toggle and plain-language confirmation modal teleported to `document.body` (`z-[100]`) to prevent dragger overlap.
-  - `SettingsModal.vue`: Dedicated Full-Screen View (`fixed inset-0 w-screen h-screen bg-black`) with back navigation and clean vertical scrolling.
+  - `SettingsModal.vue`: Dedicated Full-Screen View (`fixed inset-0 z-[110] w-screen h-screen bg-black`) with back navigation and clean vertical scrolling.
   - Responsive scaling of `NowPlaying.vue` for landscape phone dimensions (140px–200px artwork, compact controls).
 
 ---
@@ -131,7 +132,7 @@
 
 ### Step 4.2: Top-Down "Desk Control Center" Drawer & Full-Screen Views — [COMPLETED]
 - [x] **Top-Down Drawer (`src/components/ControlCenterDrawer.vue`):**
-  - Swipe down anywhere along the Top Bar or tap central pill `━` to slide down drawer (`z-[90]`).
+  - Swipe down anywhere along the Top Bar or tap central pill `━` to slide down drawer (`z-[120]`, always layered above open `FullScreenView` widgets).
   - Smooth hardware-accelerated CSS translate transition.
   - 6-card touch launcher grid: `[ 🌦️ Weather ]`, `[ 🐙 GitHub ]`, `[ 📦 Deliveries ]`, `[ ❄️ Smart AC ]`, `[ 💡 Lights ]`, `[ 📶 Network ]`.
   - Swipe up gesture or tap close bar to dismiss.
@@ -160,11 +161,16 @@
   - Header badge: `24ms • 🟢 Stable`.
   - Amber warning for 50–120ms; red pulsing alert for > 120ms or packet loss.
 - [x] **4.4.3: GitHub Activity Hub (`src/stores/github.ts` & `src/components/views/GitHubView.vue`):**
-  - Client-side GitHub REST API integration with Personal Access Token in `localStorage`.
-  - 14-day contribution square heatmap ribbon + current streak count (`🔥 18 days`).
-  - Today's commit counter.
-  - Pull request review requests counter (`review-requested:USER is:pr is:open`).
-  - Full-screen view: interactive list of PR titles, repo names, and author handles.
+  - Client-side GitHub GraphQL/REST API integration with optional Personal Access Token in `localStorage`.
+  - Locale-safe 14-day contribution square heatmap with explicit numeric date numbers, tap-to-inspect daily breakdown, `7d` vs prior `7d` comparison pill, and current streak count (`🔥 18 days`).
+  - Today's commit counter and recent commits/activity feed (`/users/:username/events`).
+  - Pull requests counter and filterable list (`All` / `Needs Review` / `My PRs`) with author/review & Draft badges.
+- [x] **4.4.5: Calendar Meeting Alerts, RSVP Parsing & Rich Agenda (`src/stores/calendar.ts`, `src/components/CalendarAlertOverlay.vue`, `src/components/views/CalendarView.vue`):**
+  - Parses iCal `ATTENDEE` `PARTSTAT` statuses (`ACCEPTED` / `DECLINED` / `TENTATIVE`) matched against the owner email auto-extracted from the user's Google iCal URL (`extractEmailFromIcalUrl` pre-filled dynamically as default, `X-WR-CALNAME` fallback, or manual override); declined (`"No"`) meetings render visibly with strikethrough and mute reminders, chimes, and Meeting Radar.
+  - Sanitized HTML & RFC 5545 text parsing (`unescapeIcsText`, `formatIcsDescription` via `DOMParser` allowlist) with clean plain-text event rows (join badge removed) and a tap-to-view Event Details modal; Japan theme layout & active pill contrast aligned in `CalendarView.vue` and `src/style.css`.
+  - Removed the legacy Sample Events toggle from Calendar Settings (sample schedule now applies strictly in Demo Mode).
+  - Configurable reminders in Calendar Settings (`arcdock_calendar_alert_settings`): On/Off toggle, `5 min` default lead time (`At Start`, `1m`, `5m`, `10m`, `15m`), optional exact-start chime, Web Audio `Soft Chime` / `Double Bell` styles, auto-dismiss duration (`20s` / `45s` / `60s` / `Manual`), Snooze `5m`, and live preview test.
+  - High-contrast screen-wide overlay (`z-[100000]`) that renders over `OledScreensaver` (`z-[99999]`, restoring brightness while active) and is suppressed in Car Mode.
 - [x] **4.4.4: Indian Parcel Tracker (`src/stores/delivery.ts` & `src/components/views/DeliveryView.vue`):**
   - "+ Track Package" modal with custom Tracking Number input.
   - Indian Courier dropdown: *Delhivery, Blue Dart, DTDC, India Post (Speed Post), Ekart, Xpressbees, Shadowfax*.

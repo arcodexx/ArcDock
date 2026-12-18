@@ -95,7 +95,7 @@ const saveDeskPin = () => {
 <template>
   <!-- Full Screen Settings View -->
   <div
-    class="fixed inset-0 z-50 w-screen h-screen flex flex-col select-none overflow-hidden animate-in fade-in duration-150 relative"
+    class="fixed inset-0 z-[110] w-screen h-screen flex flex-col select-none overflow-hidden animate-in fade-in duration-150 relative"
     style="background-color: var(--dock-bg);"
   >
     <ThemeBackdrop />

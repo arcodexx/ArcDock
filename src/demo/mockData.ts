@@ -94,6 +94,7 @@ let currentTrackIndex = 0;
 let isPlayingState = true;
 let progressMs = 68000;
 let lastProgressTime = Date.now();
+let demoVolumePercent = 75;
 
 export function getDemoPlaybackState() {
   if (isPlayingState) {
@@ -123,7 +124,8 @@ export function getDemoPlaybackState() {
       id: 'dev-1',
       name: 'Workstation Audio',
       type: 'Speaker',
-      volume_percent: 75,
+      volume_percent: demoVolumePercent,
+      supports_volume: true,
       is_active: true,
     },
   };
@@ -431,6 +433,18 @@ export function installDemoMockEngine() {
         return new Response(null, { status: 204 });
       }
 
+      // Volume
+      if (url.includes('/me/player/volume')) {
+        const match = url.match(/volume_percent=(\d+)/);
+        if (match) {
+          demoVolumePercent = Math.max(0, Math.min(100, parseInt(match[1], 10)));
+          if (DEMO_DEVICES[0]) {
+            DEMO_DEVICES[0].volume_percent = demoVolumePercent;
+          }
+        }
+        return new Response(null, { status: 204 });
+      }
+
       // Devices
       if (url.includes('/me/player/devices')) {
         return new Response(JSON.stringify({ devices: DEMO_DEVICES }), {
@@ -558,26 +572,32 @@ export function installDemoMockEngine() {
 
     // GitHub PR Search
     if (url.includes('api.github.com/search/issues')) {
+      const isReviewQuery = url.includes('review-requested:');
       const mockPrs = {
-        total_count: 2,
-        items: [
-          {
-            id: 101,
-            title: 'feat: optimize touch responsiveness on 120Hz panels',
-            html_url: 'https://github.com',
-            user: { login: 'alex-dev' },
-            updated_at: new Date(Date.now() - 3600000).toISOString(),
-            repository_url: 'https://api.github.com/repos/org/core-dashboard',
-          },
-          {
-            id: 102,
-            title: 'fix: gracefully reconnect local websocket on network wake',
-            html_url: 'https://github.com',
-            user: { login: 'sara-iot' },
-            updated_at: new Date(Date.now() - 14400000).toISOString(),
-            repository_url: 'https://api.github.com/repos/org/ambient-iot-bridge',
-          },
-        ],
+        total_count: 1,
+        items: isReviewQuery
+          ? [
+              {
+                id: 102,
+                title: 'fix: gracefully reconnect local websocket on network wake',
+                html_url: 'https://github.com',
+                user: { login: 'sara-iot' },
+                updated_at: new Date(Date.now() - 14400000).toISOString(),
+                repository_url: 'https://api.github.com/repos/org/ambient-iot-bridge',
+                state: 'open',
+              },
+            ]
+          : [
+              {
+                id: 101,
+                title: 'feat: optimize touch responsiveness on 120Hz panels',
+                html_url: 'https://github.com',
+                user: { login: 'developer' },
+                updated_at: new Date(Date.now() - 3600000).toISOString(),
+                repository_url: 'https://api.github.com/repos/org/core-dashboard',
+                state: 'open',
+              },
+            ],
       };
       return new Response(JSON.stringify(mockPrs), {
         status: 200,

@@ -31,9 +31,11 @@ import ClipboardView from '@/components/views/ClipboardView.vue';
 import FavoriteWidgetsPanel from '@/components/FavoriteWidgetsPanel.vue';
 import StandbyWorkHub from '@/components/hub/StandbyWorkHub.vue';
 import ThemeBackdrop from '@/components/theme/ThemeBackdrop.vue';
+import CalendarAlertOverlay from '@/components/CalendarAlertOverlay.vue';
 import { useClipboardStore } from '@/stores/clipboard';
 import { useScreensaverStore } from '@/stores/screensaver';
 import { useThemeStore } from '@/stores/theme';
+import { useCalendarStore } from '@/stores/calendar';
 import { Radio, Clipboard } from 'lucide-vue-next';
 
 const spotify = useSpotifyStore();
@@ -42,6 +44,7 @@ const ha = useHomeAssistantStore();
 const clipboardStore = useClipboardStore();
 const screensaverStore = useScreensaverStore();
 const themeStore = useThemeStore();
+const calendarStore = useCalendarStore();
 
 onMounted(() => {
   clipboardStore.startPolling();
@@ -200,12 +203,43 @@ const getFullScreenMeta = computed(() => {
   return { title: 'Desk Hub', subtitle: '' };
 });
 
+// Car Mode must suppress screen-wide meeting popups and chimes
+watch(
+  mode,
+  (val) => {
+    calendarStore.setAlertsSuppressed(val === 'car');
+  },
+  { immediate: true }
+);
+
+// Temporarily restore OLED brightness while a meeting alert shows over the screensaver
+watch(
+  () => calendarStore.activeAlert,
+  (alert, prev) => {
+    if (alert && isSleeping.value) {
+      restoreScreenBrightness();
+    } else if (!alert && prev && isSleeping.value) {
+      dimScreenForSleep();
+    }
+  }
+);
+
+const handleAlertInteract = () => {
+  if (isSleeping.value || screensaverStore.isPreviewing) {
+    handleScreensaverWake();
+  }
+};
+
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.key === 'Escape') {
-    if (activeFullScreen.value) {
-      closeFullScreen();
+    if (calendarStore.activeAlert) {
+      calendarStore.dismissAlert();
     } else if (isControlCenterOpen.value) {
       isControlCenterOpen.value = false;
+    } else if (activeDrawer.value === 'settings') {
+      closeDrawer();
+    } else if (activeFullScreen.value) {
+      closeFullScreen();
     } else {
       closeDrawer();
     }
@@ -234,8 +268,14 @@ const backgroundGradientStyle = computed(() => {
   return {};
 });
 
+const unlockCalendarAudioOnce = () => {
+  calendarStore.unlockAudio();
+};
+
 onMounted(async () => {
   window.addEventListener('keydown', handleKeyDown);
+  window.addEventListener('pointerdown', unlockCalendarAudioOnce, { once: true, passive: true });
+  calendarStore.startPolling();
 
   // Check if returning from Spotify OAuth redirect
   const handled = await spotify.handleAuthCallback();
@@ -246,6 +286,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown);
+  window.removeEventListener('pointerdown', unlockCalendarAudioOnce);
 });
 </script>
 
@@ -339,13 +380,6 @@ onUnmounted(() => {
       </SplitPane>
     </div>
 
-    <!-- Top-Down Desk Control Center Drawer -->
-    <ControlCenterDrawer
-      v-if="isControlCenterOpen"
-      @close="isControlCenterOpen = false"
-      @open-fullscreen="handleOpenFullScreen"
-    />
-
     <!-- Dedicated Full-Screen View Pattern (z-[100]) -->
     <FullScreenView
       v-if="activeFullScreen !== null"
@@ -365,6 +399,13 @@ onUnmounted(() => {
       <TimezoneView v-if="activeFullScreen === 'timezones'" />
       <ClipboardView v-if="activeFullScreen === 'clipboard'" />
     </FullScreenView>
+
+    <!-- Top-Down Desk Control Center Drawer (z-[120], always above FullScreenView) -->
+    <ControlCenterDrawer
+      v-if="isControlCenterOpen"
+      @close="isControlCenterOpen = false"
+      @open-fullscreen="handleOpenFullScreen"
+    />
 
     <!-- Slide-over Drawers & Modals (Mutually Exclusive) -->
     <DeviceDrawer v-if="activeDrawer === 'devices'" @close="closeDrawer" />
@@ -397,6 +438,9 @@ onUnmounted(() => {
 
     <!-- OLED True-Black Screensaver (Ambient Clock) -->
     <OledScreensaver v-if="isSleeping || screensaverStore.isPreviewing" @wake="handleScreensaverWake" />
+
+    <!-- Screen-wide Calendar Meeting Reminder Overlay (renders over screensaver, suppressed in Car Mode) -->
+    <CalendarAlertOverlay @interact="handleAlertInteract" />
 
     <!-- Ghost Click Prevention Shield: Blocks accidental touch-through to underlying dock buttons on wake -->
     <div

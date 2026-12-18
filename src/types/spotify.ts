@@ -45,6 +45,7 @@ export interface SpotifyDevice {
   name: string;
   type: 'Computer' | 'Smartphone' | 'Speaker' | 'CastVideo' | 'CastAudio' | 'Automobile' | string;
   volume_percent: number | null;
+  supports_volume?: boolean;
 }
 
 export interface SpotifyContext {

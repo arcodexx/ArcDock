@@ -27,8 +27,19 @@ const searchError = ref<string | null>(null);
 const queuedUris = ref<Record<string, boolean>>({});
 
 let debounceTimer: number | null = null;
+const searchInputRef = ref<HTMLInputElement | null>(null);
 
 const performSearch = async () => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+
+  // Ensure latest text from DOM input is captured (handles IME composition on touch keyboards)
+  if (searchInputRef.value && searchInputRef.value.value !== searchQuery.value) {
+    searchQuery.value = searchInputRef.value.value;
+  }
+
   const query = searchQuery.value.trim();
   if (!query) {
     searchResults.value = [];
@@ -49,6 +60,31 @@ const performSearch = async () => {
   } finally {
     isSearching.value = false;
   }
+};
+
+const handleSearchSubmit = () => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  if (searchInputRef.value && searchInputRef.value.value !== searchQuery.value) {
+    searchQuery.value = searchInputRef.value.value;
+  }
+  // Dismiss mobile virtual keyboard
+  searchInputRef.value?.blur();
+  performSearch();
+};
+
+const clearSearch = () => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  searchQuery.value = '';
+  searchResults.value = [];
+  searchError.value = null;
+  isSearching.value = false;
+  searchInputRef.value?.focus();
 };
 
 watch(searchQuery, (newVal) => {
@@ -77,8 +113,6 @@ const handleAddToQueue = async (track: SpotifyTrack) => {
     console.error('Failed to add to queue:', err);
   }
 };
-
-const searchInputRef = ref<HTMLInputElement | null>(null);
 
 onMounted(() => {
   searchInputRef.value?.focus();
@@ -109,25 +143,49 @@ onMounted(() => {
           </button>
         </div>
 
-        <!-- Search Input Field -->
-        <div class="relative">
-          <Search class="w-5 h-5 text-neutral-400 absolute left-4 top-1/2 -translate-y-1/2" />
-          <input
-            ref="searchInputRef"
-            v-model="searchQuery"
-            type="text"
-            placeholder="Type artist, song, or album and press Enter..."
-            @keydown.enter="performSearch"
-            class="w-full bg-white/5 border border-white/10 rounded-2xl pl-12 pr-12 py-3.5 text-base text-white placeholder-neutral-500 focus:outline-none focus:border-spotify-green transition-colors font-sans"
-          />
+        <!-- Search Input Field & Action Button -->
+        <form @submit.prevent="handleSearchSubmit" action="#" class="flex items-center gap-2">
+          <div class="relative flex-1">
+            <button
+              type="submit"
+              class="w-5 h-5 text-neutral-400 hover:text-spotify-green transition-colors absolute left-4 top-1/2 -translate-y-1/2 cursor-pointer flex items-center justify-center z-10"
+              title="Search"
+            >
+              <Search class="w-5 h-5" />
+            </button>
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              type="text"
+              enterkeyhint="search"
+              placeholder="Type artist, song, or album..."
+              @keydown.enter.prevent="handleSearchSubmit"
+              @keyup.enter.prevent="handleSearchSubmit"
+              class="w-full bg-white/5 border border-white/10 rounded-2xl pl-12 pr-11 py-3.5 text-base text-white placeholder-neutral-500 focus:outline-none focus:border-spotify-green transition-colors font-sans"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              @click="clearSearch"
+              class="absolute right-3.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-neutral-400 hover:text-white cursor-pointer"
+              title="Clear Search"
+            >
+              <X class="w-4 h-4" />
+            </button>
+          </div>
+
+          <!-- Search Button Present Against the Input Box -->
           <button
-            v-if="searchQuery"
-            @click="searchQuery = ''; searchResults = []; searchError = null"
-            class="absolute right-3.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-neutral-400 hover:text-white"
+            type="submit"
+            :disabled="isSearching || !searchQuery.trim()"
+            class="px-4 py-3.5 rounded-2xl bg-spotify-green hover:bg-spotify-light text-black font-bold text-sm active:scale-95 disabled:opacity-40 disabled:hover:bg-spotify-green disabled:active:scale-100 transition-all flex items-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed shadow-md"
+            title="Search Catalog"
           >
-            <X class="w-4 h-4" />
+            <RefreshCw v-if="isSearching" class="w-4 h-4 animate-spin text-black" />
+            <Search v-else class="w-4 h-4 text-black" />
+            <span>Search</span>
           </button>
-        </div>
+        </form>
       </div>
 
       <!-- Search Results Area -->

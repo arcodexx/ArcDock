@@ -206,16 +206,17 @@ const formatDay = (isoDate: string) => {
       <!-- City Search Bar -->
       <div v-if="!weatherStore.config.useGeo" class="space-y-2">
         <label class="text-xs text-neutral-400 font-medium">Search City (Open-Meteo Geocoding)</label>
-        <div class="flex gap-2">
+        <form @submit.prevent="handleSearch" action="#" class="flex gap-2">
           <input
             v-model="searchQuery"
             type="text"
+            enterkeyhint="search"
             placeholder="Type city and press Enter (e.g. Jodhpur, Mumbai, Bengaluru)"
             @keydown.enter="handleSearch"
             class="flex-1 bg-black/60 border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-sky-400"
           />
           <button
-            @click="handleSearch"
+            type="submit"
             :disabled="isSearching"
             class="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-black font-bold text-xs active:scale-95 cursor-pointer flex items-center gap-1.5 shrink-0 shadow-md"
           >
@@ -223,7 +224,7 @@ const formatDay = (isoDate: string) => {
             <Search v-else class="w-3.5 h-3.5" />
             <span>Search</span>
           </button>
-        </div>
+        </form>
 
         <!-- Search Results List -->
         <div v-if="searchResults.length > 0" class="mt-2 space-y-1 bg-neutral-950 border border-sky-500/30 rounded-2xl p-1.5 shadow-xl max-h-48 overflow-y-auto no-scrollbar">

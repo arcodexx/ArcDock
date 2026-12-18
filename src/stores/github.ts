@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 
 export interface GitHubPrItem {
   id: number;
@@ -9,6 +9,20 @@ export interface GitHubPrItem {
   url: string;
   updatedAt: string;
   state?: string;
+  role: 'authored' | 'review';
+  isDraft?: boolean;
+}
+
+export interface GitHubActivityItem {
+  id: string;
+  type: 'push' | 'pr' | 'review' | 'issue' | 'release' | 'other';
+  title: string;
+  subtitle: string;
+  repo: string;
+  url: string;
+  dateKey: string;
+  timeAgo: string;
+  commitCount?: number;
 }
 
 export interface GitHubRepoItem {
@@ -27,6 +41,10 @@ export interface DailyContribution {
   date: string;
   displayDate: string;
   dayName: string;
+  weekdayShort: string;
+  dayNumber: number;
+  monthLabel: string;
+  isToday: boolean;
   count: number;
   color?: string;
 }
@@ -57,7 +75,15 @@ export const useGitHubStore = defineStore('github', () => {
   const pendingPrs = ref<number>(0);
   const prList = ref<GitHubPrItem[]>([]);
   const topRepos = ref<GitHubRepoItem[]>([]);
+  const recentEvents = ref<GitHubActivityItem[]>([]);
   const userProfile = ref<GitHubUserProfile | null>(null);
+
+  const thisWeekCommits = computed(() =>
+    recentContributions.value.slice(-7).reduce((sum, d) => sum + d.count, 0)
+  );
+  const prevWeekCommits = computed(() =>
+    recentContributions.value.slice(0, 7).reduce((sum, d) => sum + d.count, 0)
+  );
 
   const isLoading = ref<boolean>(false);
   const error = ref<string | null>(null);
@@ -75,6 +101,118 @@ export const useGitHubStore = defineStore('github', () => {
     const month = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
+  };
+
+  const buildContributionDay = (
+    dateStr: string,
+    count: number,
+    todayStr: string,
+    color?: string
+  ): DailyContribution => {
+    const [y, m, dt] = dateStr.split('-').map(Number);
+    const localD = new Date(y, m - 1, dt);
+    return {
+      date: dateStr,
+      displayDate: localD.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+      dayName: localD.toLocaleDateString([], { weekday: 'narrow' }),
+      weekdayShort: localD.toLocaleDateString([], { weekday: 'short' }),
+      dayNumber: dt,
+      monthLabel: localD.toLocaleDateString([], { month: 'short' }),
+      isToday: dateStr === todayStr,
+      count,
+      color,
+    };
+  };
+
+  const formatTimeAgo = (isoDate: string): string => {
+    const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoDate).getTime()) / 1000));
+    if (diffSec < 60) return 'just now';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return `${Math.floor(diffSec / 86400)}d ago`;
+  };
+
+  const mapEventsToActivity = (events: any[]): GitHubActivityItem[] => {
+    if (!Array.isArray(events)) return [];
+    const items: GitHubActivityItem[] = [];
+
+    for (const ev of events) {
+      if (!ev?.created_at || items.length >= 12) continue;
+      const repoName = ev.repo?.name || 'repository';
+      const shortRepo = repoName.includes('/') ? repoName.split('/').slice(-1)[0] : repoName;
+      const dateKey = formatLocalDate(new Date(ev.created_at));
+      const timeAgo = formatTimeAgo(ev.created_at);
+      const repoUrl = `https://github.com/${repoName}`;
+
+      if (ev.type === 'PushEvent') {
+        const commits = Array.isArray(ev.payload?.commits) ? ev.payload.commits : [];
+        const latestCommit = commits[commits.length - 1];
+        const branch = (ev.payload?.ref || '').replace('refs/heads/', '');
+        const msg = latestCommit?.message?.split('\n')[0] || `Pushed ${commits.length || 1} commit(s)`;
+        const sha = latestCommit?.sha;
+        items.push({
+          id: String(ev.id || `${repoName}-${ev.created_at}`),
+          type: 'push',
+          title: msg,
+          subtitle: `${shortRepo}${branch ? ` · ${branch}` : ''}${commits.length > 1 ? ` (+${commits.length - 1} more)` : ''}`,
+          repo: repoName,
+          url: sha ? `${repoUrl}/commit/${sha}` : repoUrl,
+          dateKey,
+          timeAgo,
+          commitCount: commits.length || 1,
+        });
+      } else if (ev.type === 'PullRequestEvent' && ev.payload?.pull_request) {
+        const pr = ev.payload.pull_request;
+        items.push({
+          id: String(ev.id || `${repoName}-${ev.created_at}`),
+          type: 'pr',
+          title: `${ev.payload.action || 'updated'} PR: ${pr.title || `#${ev.payload.number}`}`,
+          subtitle: shortRepo,
+          repo: repoName,
+          url: pr.html_url || repoUrl,
+          dateKey,
+          timeAgo,
+        });
+      } else if (ev.type === 'PullRequestReviewEvent' && ev.payload?.pull_request) {
+        const pr = ev.payload.pull_request;
+        items.push({
+          id: String(ev.id || `${repoName}-${ev.created_at}`),
+          type: 'review',
+          title: `Reviewed: ${pr.title || `#${pr.number}`}`,
+          subtitle: shortRepo,
+          repo: repoName,
+          url: ev.payload.review?.html_url || pr.html_url || repoUrl,
+          dateKey,
+          timeAgo,
+        });
+      } else if (ev.type === 'IssuesEvent' && ev.payload?.issue) {
+        const iss = ev.payload.issue;
+        items.push({
+          id: String(ev.id || `${repoName}-${ev.created_at}`),
+          type: 'issue',
+          title: `${ev.payload.action || 'updated'} issue: ${iss.title || `#${iss.number}`}`,
+          subtitle: shortRepo,
+          repo: repoName,
+          url: iss.html_url || repoUrl,
+          dateKey,
+          timeAgo,
+        });
+      } else if (ev.type === 'ReleaseEvent' && ev.payload?.release) {
+        const rel = ev.payload.release;
+        items.push({
+          id: String(ev.id || `${repoName}-${ev.created_at}`),
+          type: 'release',
+          title: `Released ${rel.tag_name || rel.name || 'new version'}`,
+          subtitle: shortRepo,
+          repo: repoName,
+          url: rel.html_url || repoUrl,
+          dateKey,
+          timeAgo,
+        });
+      }
+    }
+
+    return items;
   };
 
   // Helper to calculate daily streak from sorted chronological daily contribution list
@@ -221,22 +359,15 @@ export const useGitHubStore = defineStore('github', () => {
 
     // Extract last 14 days
     const last14 = allDays.slice(-14);
+    const nowIso = formatLocalDate(new Date());
     contributionGrid.value = last14.map((d) => d.contributionCount);
-    
-    // Format rich recent days
-    recentContributions.value = last14.map((d) => {
-      const dt = new Date(d.date + 'T00:00:00Z');
-      return {
-        date: d.date,
-        displayDate: dt.toLocaleDateString([], { month: 'short', day: 'numeric' }),
-        dayName: dt.toLocaleDateString([], { weekday: 'narrow' }),
-        count: d.contributionCount,
-        color: d.color,
-      };
-    });
+
+    // Format rich recent days using local calendar dates so numeric days never shift
+    recentContributions.value = last14.map((d) =>
+      buildContributionDay(d.date, d.contributionCount, nowIso, d.color)
+    );
 
     // Today's commits
-    const nowIso = formatLocalDate(new Date());
     const todayMatch = allDays.find((d) => d.date === nowIso);
     todayCommits.value = todayMatch?.contributionCount || (last14[last14.length - 1]?.contributionCount || 0);
 
@@ -339,16 +470,10 @@ export const useGitHubStore = defineStore('github', () => {
 
         todayCommits.value = commitCount;
         contributionGrid.value = grid;
-        recentContributions.value = dailyItems.map((d) => {
-          const [y, m, dt] = d.date.split('-').map(Number);
-          const localD = new Date(y, m - 1, dt);
-          return {
-            date: d.date,
-            displayDate: localD.toLocaleDateString([], { month: 'short', day: 'numeric' }),
-            dayName: localD.toLocaleDateString([], { weekday: 'narrow' }),
-            count: d.count,
-          };
-        });
+        recentContributions.value = dailyItems.map((d) =>
+          buildContributionDay(d.date, d.count, todayStr)
+        );
+        recentEvents.value = mapEventsToActivity(events);
 
         streakDays.value = calculateStreak(dailyItems);
       }
@@ -379,22 +504,30 @@ export const useGitHubStore = defineStore('github', () => {
         await fetchWithRest();
       }
 
-      // Fetch open Pull Requests (authored & review-requested)
+      // Fetch open Pull Requests (authored & review-requested) and recent activity events
       const headers: Record<string, string> = { Accept: 'application/vnd.github.v3+json' };
       if (token.value) headers.Authorization = `Bearer ${token.value}`;
 
-      const [authoredRes, reviewRes] = await Promise.allSettled([
+      const [authoredRes, reviewRes, eventsRes] = await Promise.allSettled([
         fetch(`https://api.github.com/search/issues?q=type:pr+state:open+author:${username.value}`, { headers }),
         fetch(`https://api.github.com/search/issues?q=type:pr+state:open+review-requested:${username.value}`, { headers }),
+        success
+          ? fetch(`https://api.github.com/users/${username.value}/events?per_page=30`, { headers })
+          : Promise.resolve(null as unknown as Response),
       ]);
 
-      const itemsMap = new Map<number, any>();
+      if (success && eventsRes.status === 'fulfilled' && eventsRes.value && eventsRes.value.ok) {
+        const evData = await eventsRes.value.json();
+        recentEvents.value = mapEventsToActivity(evData);
+      }
+
+      const itemsMap = new Map<number, { item: any; role: 'authored' | 'review' }>();
 
       if (authoredRes.status === 'fulfilled' && authoredRes.value.ok) {
         const authoredData = await authoredRes.value.json();
         if (authoredData.items && Array.isArray(authoredData.items)) {
           for (const it of authoredData.items) {
-            itemsMap.set(it.id, it);
+            itemsMap.set(it.id, { item: it, role: 'authored' });
           }
         }
       }
@@ -403,13 +536,14 @@ export const useGitHubStore = defineStore('github', () => {
         const reviewData = await reviewRes.value.json();
         if (reviewData.items && Array.isArray(reviewData.items)) {
           for (const it of reviewData.items) {
-            itemsMap.set(it.id, it);
+            const isOwnPr = it.user?.login?.toLowerCase() === username.value.toLowerCase();
+            itemsMap.set(it.id, { item: it, role: isOwnPr ? 'authored' : 'review' });
           }
         }
       }
 
       pendingPrs.value = itemsMap.size;
-      prList.value = Array.from(itemsMap.values()).slice(0, 10).map((it: any) => ({
+      prList.value = Array.from(itemsMap.values()).slice(0, 12).map(({ item: it, role }) => ({
         id: it.id,
         title: it.title,
         repo: it.repository_url?.split('/').slice(-2).join('/') || 'repo',
@@ -417,6 +551,8 @@ export const useGitHubStore = defineStore('github', () => {
         url: it.html_url,
         updatedAt: new Date(it.updated_at).toLocaleDateString([], { month: 'short', day: 'numeric' }),
         state: it.state,
+        role,
+        isDraft: Boolean(it.draft),
       }));
     } catch (err: any) {
       console.warn('[GitHub] Global fetch error:', err);
@@ -467,7 +603,10 @@ export const useGitHubStore = defineStore('github', () => {
     pendingPrs,
     prList,
     topRepos,
+    recentEvents,
     userProfile,
+    thisWeekCommits,
+    prevWeekCommits,
     isLoading,
     error,
     saveCredentials,
